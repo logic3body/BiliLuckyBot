@@ -8,36 +8,48 @@ import json
 import random
 import sys
 
-from bilibili_lottery import (
-    fetch_up_dynamics,
+from bilibili_lottery.bili_client import BiliClient
+from bilibili_lottery.sources import (
     fetch_follow_lotteries,
-    get_dynamic_content,
-    get_dynamic_author_uid,
-    get_hot_dynamics,
     fetch_own_dynamics,
+    fetch_up_dynamics,
+    get_dynamic_author_uid,
+    get_dynamic_content,
+)
+from bilibili_lottery.participant import (
     delete_dynamic,
-    parse_forward_requirements,
     participate_forward_lottery,
     participate_interactive_lottery,
-    check_lottery_winning,
-    print_winning_notifications,
-    COMMENT_PRESETS,
-    extract_dynamic_id,
-    check_cookie_valid,
     random_interact_hot,
 )
-from bilibili_lottery.fetcher import LATEST_FILE, CLASSIFIED_DIR
-from bilibili_lottery.classifier import classify_dynamics, save_classified_prizes
-from bilibili_lottery.parser import extract_opus_links
+from bilibili_lottery.notifier import (
+    check_cookie_valid,
+    check_lottery_winning,
+    print_winning_notifications,
+)
+from bilibili_lottery.parser import (
+    extract_dynamic_id,
+    extract_opus_links,
+    parse_forward_requirements,
+)
+from bilibili_lottery.classifier import classify_dynamics
+from bilibili_lottery.paths import CLASSIFIED_DIR, LATEST_FILE
+from bilibili_lottery.state import StateStore
 from bilibili_lottery.utils import (
-    ensure_credential,
-    load_participated,
-    add_participated,
+    COMMENT_PRESETS,
     clean_old_logs,
+    ensure_credential,
     log_action,
     log_winning,
     serverchan_push,
 )
+
+
+def _get_state() -> StateStore:
+    """加载状态库并导入旧版 participated.json"""
+    store = StateStore()
+    store.import_legacy()
+    return store
 
 
 async def cmd_fetch(uid: int):
@@ -49,10 +61,11 @@ async def cmd_fetch(uid: int):
         return
 
     cred = await ensure_credential()
+    client = BiliClient(cred)
     max_age = getattr(user_config, "MAX_DYNAMIC_AGE_HOURS", 168)
 
     print(f"正在获取 UID {uid} 的动态...")
-    dynamics = await fetch_up_dynamics(uid, cred, limit=20, max_age_hours=max_age)
+    dynamics = await fetch_up_dynamics(uid, client, limit=20, max_age_hours=max_age)
 
     if not dynamics:
         print("没有新的动态")
@@ -92,6 +105,7 @@ async def cmd_run():
     clean_old_logs()
 
     cred = await ensure_credential()
+    client = BiliClient(cred)
 
     # 构建 UID 列表：主目标 + 额外汇总号
     uids = [user_config.TARGET_UID]
@@ -100,15 +114,15 @@ async def cmd_run():
 
     max_age = getattr(user_config, "MAX_DYNAMIC_AGE_HOURS", 168)
     max_process = getattr(user_config, "MAX_DYNAMICS_TO_PROCESS", 2)
-    participated = load_participated()
+    store = _get_state()
 
     # ---- 阶段 1：获取所有 UID 的动态 ----
     uid_dynamics_list = []
     for uid in uids:
         print(f"\n正在获取 UID {uid} 的动态...")
-        dynamics = await fetch_up_dynamics(uid, cred, limit=20,
+        dynamics = await fetch_up_dynamics(uid, client, limit=20,
                                            max_age_hours=max_age,
-                                           skip_ids=participated)
+                                           skip_ids=store.skip_ids())
         if not dynamics:
             print(f"  UID {uid}: 没有新的动态")
         else:
@@ -181,18 +195,19 @@ async def cmd_run():
                 print(f"无法提取动态 ID: {url}")
                 continue
 
-            if dyn_id in participated:
-                print(f"动态 {dyn_id} 已参与过，跳过")
+            if not store.should_process(dyn_id):
+                print(f"动态 {dyn_id} 已参与或已超过重试上限，跳过")
                 continue
 
             print(f"\n=== 处理转发抽奖: {item['name'][:30]}... ===")
             print(f"URL: {url}")
             print(f"动态 ID: {dyn_id}")
 
+            author_uid = item.get("author_uid", "")
             try:
                 # 获取动态内容和作者 UID
-                content = await get_dynamic_content(dyn_id, cred)
-                author_uid = await get_dynamic_author_uid(dyn_id, cred)
+                content = await get_dynamic_content(dyn_id, client)
+                author_uid = await get_dynamic_author_uid(dyn_id, client)
                 print(f"动态内容: {content[:50]}...")
                 print(f"作者 UID: {author_uid}")
 
@@ -206,15 +221,19 @@ async def cmd_run():
                 )
                 print(f"结果: {result}")
 
-                # 无论是否需要操作，都标记为已处理（避免重复处理无需操作的项）
-                add_participated(dyn_id, memory=participated)
-                print(f"已添加参与记录: {dyn_id}")
+                store.mark_participated(
+                    dyn_id, action="forward", author_uid=author_uid, url=url
+                )
+                print(f"已记录为已参与: {dyn_id}")
 
             except Exception as e:
                 print(f"处理失败: {e}")
                 log_action("process_forward", dyn_id, 0, "failed", str(e))
-                add_participated(dyn_id, memory=participated)
-                print(f"已标记为已处理（失败）: {dyn_id}")
+                store.mark_failed(
+                    dyn_id, str(e), action="forward",
+                    author_uid=author_uid, url=url
+                )
+                print(f"已记录失败（可重试）: {dyn_id}")
 
             # 间隔
             await asyncio.sleep(random.uniform(5, 10))
@@ -228,31 +247,36 @@ async def cmd_run():
                 print(f"无法提取动态 ID: {url}")
                 continue
 
-            if dyn_id in participated:
-                print(f"动态 {dyn_id} 已参与过，跳过")
+            if not store.should_process(dyn_id):
+                print(f"动态 {dyn_id} 已参与或已超过重试上限，跳过")
                 continue
 
             print(f"\n=== 处理互动抽奖: {item['name'][:30]}... ===")
             print(f"URL: {url}")
             print(f"动态 ID: {dyn_id}")
 
+            author_uid = item.get("author_uid", "")
             try:
                 # 获取作者 UID
-                author_uid = await get_dynamic_author_uid(dyn_id, cred)
+                author_uid = await get_dynamic_author_uid(dyn_id, client)
                 print(f"作者 UID: {author_uid}")
 
                 result = await participate_interactive_lottery(dyn_id, author_uid, cred)
                 print(f"结果: {result}")
 
-                # 无论是否需要操作，都标记为已处理
-                add_participated(dyn_id, memory=participated)
-                print(f"已添加参与记录: {dyn_id}")
+                store.mark_participated(
+                    dyn_id, action="interact", author_uid=author_uid, url=url
+                )
+                print(f"已记录为已参与: {dyn_id}")
 
             except Exception as e:
                 print(f"处理失败: {e}")
                 log_action("process_interact", dyn_id, 0, "failed", str(e))
-                add_participated(dyn_id, memory=participated)
-                print(f"已标记为已处理（失败）: {dyn_id}")
+                store.mark_failed(
+                    dyn_id, str(e), action="interact",
+                    author_uid=author_uid, url=url
+                )
+                print(f"已记录失败（可重试）: {dyn_id}")
 
             # 间隔
             await asyncio.sleep(random.uniform(5, 10))
@@ -269,6 +293,7 @@ async def cmd_forward():
         return
 
     cred = await ensure_credential()
+    client = BiliClient(cred)
     uid = user_config.TARGET_UID
 
     forward_file = CLASSIFIED_DIR / "forward.json"
@@ -281,20 +306,21 @@ async def cmd_forward():
 
     print(f"找到 {len(forward_items)} 个转发抽奖")
 
-    participated = load_participated()
+    store = _get_state()
 
     for i, item in enumerate(forward_items, 1):
         url = item.get("url", "")
         dyn_id = extract_dynamic_id(url) or item.get("dyn_id", "")
 
-        if not dyn_id or dyn_id in participated:
+        if not dyn_id or not store.should_process(dyn_id):
             continue
 
         print(f"\n=== [转发抽奖] 处理 {i}/{len(forward_items)}: {item['name'][:30]}... ===")
 
+        author_uid = item.get("author_uid", "")
         try:
-            content = await get_dynamic_content(dyn_id, cred)
-            author_uid = await get_dynamic_author_uid(dyn_id, cred)
+            content = await get_dynamic_content(dyn_id, client)
+            author_uid = await get_dynamic_author_uid(dyn_id, client)
             requirements = parse_forward_requirements(content)
 
             random_comment = random.choice(COMMENT_PRESETS)
@@ -304,13 +330,16 @@ async def cmd_forward():
             )
             print(f"结果: {result}")
 
-            # 无论是否需要操作，都标记为已处理
-            add_participated(dyn_id, memory=participated)
+            store.mark_participated(
+                dyn_id, action="forward", author_uid=author_uid, url=url
+            )
 
         except Exception as e:
             print(f"失败: {e}")
-            # 动态已删除/不可见等情况也标记为已处理，避免重复尝试
-            add_participated(dyn_id, memory=participated)
+            store.mark_failed(
+                dyn_id, str(e), action="forward",
+                author_uid=author_uid, url=url
+            )
 
         await asyncio.sleep(random.uniform(5, 10))
 
@@ -324,6 +353,7 @@ async def cmd_interact():
         return
 
     cred = await ensure_credential()
+    client = BiliClient(cred)
     uid = user_config.TARGET_UID
 
     interact_file = CLASSIFIED_DIR / "interact.json"
@@ -336,30 +366,35 @@ async def cmd_interact():
 
     print(f"找到 {len(interact_items)} 个互动抽奖")
 
-    participated = load_participated()
+    store = _get_state()
 
     for i, item in enumerate(interact_items, 1):
         url = item.get("url", "")
         dyn_id = extract_dynamic_id(url) or item.get("dyn_id", "")
 
-        if not dyn_id or dyn_id in participated:
+        if not dyn_id or not store.should_process(dyn_id):
             continue
 
         print(f"\n=== [互动抽奖] 处理 {i}/{len(interact_items)}: {item['name'][:30]}... ===")
 
+        author_uid = item.get("author_uid", "")
         try:
-            author_uid = await get_dynamic_author_uid(dyn_id, cred)
+            author_uid = await get_dynamic_author_uid(dyn_id, client)
             print(f"作者 UID: {author_uid}")
 
             result = await participate_interactive_lottery(dyn_id, author_uid, cred)
             print(f"结果: {result}")
 
-            # 无论是否需要操作，都标记为已处理
-            add_participated(dyn_id, memory=participated)
+            store.mark_participated(
+                dyn_id, action="interact", author_uid=author_uid, url=url
+            )
 
         except Exception as e:
             print(f"失败: {e}")
-            add_participated(dyn_id, memory=participated)
+            store.mark_failed(
+                dyn_id, str(e), action="interact",
+                author_uid=author_uid, url=url
+            )
 
         await asyncio.sleep(random.uniform(5, 10))
 
@@ -449,9 +484,10 @@ async def cmd_random_interact(count: int = 3):
         return
 
     cred = await ensure_credential()
+    client = BiliClient(cred)
 
     print(f"正在获取热门动态...")
-    hot_items = await get_hot_dynamics(cred)
+    hot_items = await client.get_hot_dynamics()
 
     if not hot_items:
         print("未获取到热门动态")
@@ -495,10 +531,10 @@ async def cmd_follow():
         return
 
     cred = await ensure_credential()
+    client = BiliClient(cred)
 
     # 获取自己的 UID
-    from bilibili_api import user as user_module
-    self_info = await user_module.get_self_info(cred)
+    self_info = await client.get_self_info()
     self_uid = self_info["mid"]
 
     # 排除自己、抽奖汇总号、以及配置中额外的 UID
@@ -509,11 +545,11 @@ async def cmd_follow():
     # 扫描条数配置
     scan_limit = getattr(user_config, "FOLLOW_SCAN_LIMIT", 500)
 
-    participated = load_participated()
+    store = _get_state()
 
     print("正在扫描关注动态流...")
     candidates = await fetch_follow_lotteries(
-        cred, limit=scan_limit, skip_ids=participated,
+        client, limit=scan_limit, skip_ids=store.skip_ids(),
         exclude_uids=exclude_uids,
     )
 
@@ -525,6 +561,8 @@ async def cmd_follow():
 
     for i, c in enumerate(candidates, 1):
         dyn_id = c["dyn_id"]
+        if not store.should_process(dyn_id):
+            continue
 
         print(f"[{i}/{len(candidates)}] {c['author_name']}: ", end="")
         print(f"{c['content'][:80]}...")
@@ -540,12 +578,16 @@ async def cmd_follow():
             )
             print(f"  结果: {result}")
 
-            add_participated(dyn_id, memory=participated)
+            store.mark_participated(
+                dyn_id, action="follow", author_uid=c["author_uid"]
+            )
 
         except Exception as e:
             print(f"  处理失败: {e}")
             log_action("process_follow", dyn_id, c["author_uid"], "failed", str(e))
-            add_participated(dyn_id, memory=participated)
+            store.mark_failed(
+                dyn_id, str(e), action="follow", author_uid=c["author_uid"]
+            )
 
         await asyncio.sleep(random.uniform(5, 10))
 
@@ -555,7 +597,6 @@ async def cmd_follow():
 async def cmd_clean(days: int = 30, confirm: bool = False):
     """批量清理旧动态"""
     from datetime import datetime
-    from bilibili_api import user as user_module
 
     try:
         user_config = importlib.import_module("config")
@@ -564,15 +605,16 @@ async def cmd_clean(days: int = 30, confirm: bool = False):
         return
 
     cred = await ensure_credential()
+    client = BiliClient(cred)
 
     # 获取自己的 UID（而非 TARGET_UID）
-    self_info = await user_module.get_self_info(cred)
+    self_info = await client.get_self_info()
     uid = self_info["mid"]
     nickname = self_info.get("name", "")
     print(f"当前账号: {nickname} (UID: {uid})")
 
     print(f"正在获取 {days} 天前的旧动态...")
-    old_dynamics = await fetch_own_dynamics(uid, cred, days=days)
+    old_dynamics = await fetch_own_dynamics(uid, client, days=days)
 
     if not old_dynamics:
         print(f"没有找到 {days} 天前的动态")

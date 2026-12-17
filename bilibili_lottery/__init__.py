@@ -2,9 +2,13 @@
 bilibili-lottery - 哔哩哔哩抽奖参与工具
 """
 
-from .fetcher import (
-    fetch_up_dynamics, get_dynamic_content, get_dynamic_author_uid,
-    get_hot_dynamics, fetch_own_dynamics, fetch_follow_lotteries,
+from .bili_client import BiliClient, get_hot_dynamics
+from .sources import (
+    fetch_up_dynamics,
+    get_dynamic_content,
+    get_dynamic_author_uid,
+    fetch_own_dynamics,
+    fetch_follow_lotteries,
 )
 from .classifier import parse_classified_prizes, save_classified_prizes, classify_dynamics
 from .parser import extract_dynamic_id, parse_forward_requirements
@@ -22,11 +26,12 @@ from .notifier import check_lottery_winning, print_winning_notifications, LOTTER
 from .utils import COMMENT_PRESETS, load_credential, save_credential, ensure_credential
 
 __all__ = [
+    "BiliClient",
+    "get_hot_dynamics",
     "fetch_up_dynamics",
     "fetch_follow_lotteries",
     "get_dynamic_content",
     "get_dynamic_author_uid",
-    "get_hot_dynamics",
     "fetch_own_dynamics",
     "parse_classified_prizes",
     "save_classified_prizes",

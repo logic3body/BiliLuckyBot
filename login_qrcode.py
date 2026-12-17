@@ -12,34 +12,30 @@ QR 码登录工具。
 """
 
 import asyncio
-import json
 import os
 
-from bilibili_api.login_v2 import QrCodeLogin, QrCodeLoginEvents
+from bilibili_api.login_v2 import QrCodeLoginEvents
+
+from bilibili_lottery.qr_login import QrLoginSession
+from bilibili_lottery.utils import credential_to_dict, save_credential
 
 QR_CODE_FILE = "qrcode.png"
 
 
-def _get_qr_url(qr: QrCodeLogin) -> str:
-    """获取登录二维码的 URL（浏览器打开后可扫码）"""
-    try:
-        return qr._QrCodeLogin__qr_link
-    except AttributeError:
-        return ""
+async def _save_qr_image(qr: QrLoginSession):
+    with open(QR_CODE_FILE, "wb") as f:
+        f.write(qr.get_qrcode_png())
+    print(f"二维码图片: {os.path.abspath(QR_CODE_FILE)}")
 
 
 async def main():
     print("正在获取二维码...")
-    qr = QrCodeLogin()
+    qr = QrLoginSession()
     await qr.generate_qrcode()
-
-    # 保存二维码图片
-    pic = qr.get_qrcode_picture()
-    pic.to_file(QR_CODE_FILE)
-    print(f"二维码图片: {os.path.abspath(QR_CODE_FILE)}")
+    await _save_qr_image(qr)
 
     # 登录链接（浏览器打开→手机扫码 或 直接用 B 站 App 扫码）
-    url = _get_qr_url(qr)
+    url = qr.get_login_url()
     if url:
         print(f"登录链接: {url}")
         print("  浏览器打开链接 → 显示二维码 → 手机 App 扫码\n")
@@ -50,7 +46,22 @@ async def main():
     last_event = None
     while True:
         await asyncio.sleep(1.5)
-        status = await qr.check_state()
+        try:
+            status = await qr.check_state()
+        except Exception as e:
+            print(f"\n登录失败: {e}")
+            print("正在重新生成二维码...")
+            try:
+                await qr.generate_qrcode()
+                await _save_qr_image(qr)
+                new_url = qr.get_login_url()
+                if new_url:
+                    print(f"新链接: {new_url}")
+            except Exception as gen_err:
+                print(f"重新生成二维码失败: {gen_err}")
+                await asyncio.sleep(3)
+            last_event = None
+            continue
 
         if status == QrCodeLoginEvents.DONE:
             print("\n✅ 登录成功！")
@@ -58,34 +69,25 @@ async def main():
         elif status == QrCodeLoginEvents.TIMEOUT:
             print("二维码已过期，重新生成...")
             await qr.generate_qrcode()
-            pic = qr.get_qrcode_picture()
-            pic.to_file(QR_CODE_FILE)
-            url = _get_qr_url(qr)
+            await _save_qr_image(qr)
+            url = qr.get_login_url()
             if url:
                 print(f"新链接: {url}")
+            last_event = None
+            continue
         elif status == QrCodeLoginEvents.CONF:
             if last_event != "CONF":
                 print("已扫码，请在手机上确认登录...")
         elif status == QrCodeLoginEvents.SCAN:
             if last_event != "SCAN":
                 print("等待扫码...")
-        last_event = status.name if hasattr(status, 'name') else str(status)
+        last_event = status.name if hasattr(status, "name") else str(status)
 
     cred = qr.get_credential()
-    data = {
-        "sessdata": cred.sessdata,
-        "bili_jct": cred.bili_jct,
-        "buvid3": cred.buvid3,
-        "buvid4": getattr(cred, "buvid4", ""),
-        "dedeuserid": getattr(cred, "dedeuserid", ""),
-        "ac_time_value": cred.ac_time_value,
-    }
+    save_credential(credential_to_dict(cred))
 
-    with open("credential.json", "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-
-    print(f"   凭证已保存到 credential.json")
-    print(f"   后续自动刷新，无需再次登录")
+    print("   凭证已保存到 credential.json")
+    print("   后续自动刷新，无需再次登录")
 
 
 if __name__ == "__main__":

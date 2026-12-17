@@ -64,11 +64,14 @@ EXCLUDE_UIDS = []
 FOLLOW_SCAN_LIMIT = 500
 ```
 
-**获取 Cookie 方法**：登录哔哩哔哩后，F12 打开开发者工具，在 Network 面板找到任意请求，复制 Cookie 头即可。
+**获取 Cookie 方法**：推荐运行 `uv run python web_login.py`，在本地浏览器中扫码登录，成功后自动保存凭证；也可以登录哔哩哔哩后，F12 打开开发者工具，在 Network 面板找到任意请求，复制 Cookie 头即可。
 
 ## 使用
 
 ```bash
+# 本地网页扫码登录（推荐，自动保存 credential.json）
+uv run python web_login.py
+
 # 执行完整工作流（获取动态 → 分类 → 参与抽奖）
 python fetch.py run
 

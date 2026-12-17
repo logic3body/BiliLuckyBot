@@ -7,8 +7,8 @@ import json
 from datetime import datetime
 
 from bilibili_api import Credential
-from bilibili_api.session import get_at
 
+from .bili_client import BiliClient
 from .utils import serverchan_push, log_winning, load_notified_winnings, add_notified_winning
 
 LOTTERY_KEYWORDS = ["恭喜", "中奖", "获奖", "抽中"]
@@ -24,7 +24,7 @@ async def check_cookie_valid(credential: Credential) -> bool:
     Returns:
         bool: Cookie 是否有效
     """
-    return await credential.check_valid()
+    return await BiliClient(credential).check_cookie_valid()
 
 
 async def check_lottery_winning(credential: Credential, keywords: list = None) -> list:
@@ -46,7 +46,7 @@ async def check_lottery_winning(credential: Credential, keywords: list = None) -
 
     try:
         # 获取 @我的通知
-        notifications = await get_at(credential)
+        notifications = await BiliClient(credential).get_at_notifications()
 
         # 遍历通知
         items = notifications.get("items", [])

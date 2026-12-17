@@ -5,85 +5,75 @@
 import asyncio
 import random
 
-from bilibili_api import Credential, dynamic, user
-from bilibili_api.comment import send_comment, CommentResourceType
+from bilibili_api import Credential
 
+from .bili_client import BiliClient
 from .utils import log_action
 
 
 async def follow_user(uid: int, credential: Credential, max_retries: int = 3) -> bool:
     """关注用户，返回是否成功（已关注也算成功）"""
-    for attempt in range(max_retries):
-        try:
-            u = user.User(uid=uid, credential=credential)
-            await u.modify_relation(user.RelationType.SUBSCRIBE)
-            log_action("follow", "", uid, "success")
-            return True
-        except Exception as e:
-            if "22014" in str(e):
-                log_action("follow", "", uid, "success", "already_followed")
-                return True
-            if attempt < max_retries - 1:
-                wait = random.uniform(2, 4)
-                await asyncio.sleep(wait)
-            else:
-                log_action("follow", "", uid, "failed", str(e))
-                raise
+    client = BiliClient(credential, max_retries=max_retries)
+    try:
+        newly_followed = await client.follow_user(uid)
+    except Exception as e:
+        log_action("follow", "", uid, "failed", str(e))
+        raise
+
+    if newly_followed:
+        log_action("follow", "", uid, "success")
+    else:
+        log_action("follow", "", uid, "success", "already_followed")
+    return True
 
 
-async def repost_dynamic(dynamic_id: str, credential: Credential, max_retries: int = 3) -> bool:
+async def repost_dynamic(
+    dynamic_id: str,
+    credential: Credential,
+    max_retries: int = 3,
+) -> bool:
     """转发动态"""
-    for attempt in range(max_retries):
-        try:
-            d = dynamic.Dynamic(dynamic_id=dynamic_id, credential=credential)
-            await d.repost()
-            log_action("repost", dynamic_id, None, "success")
-            return True
-        except Exception as e:
-            if attempt < max_retries - 1:
-                wait = random.uniform(3, 5)
-                await asyncio.sleep(wait)
-            else:
-                log_action("repost", dynamic_id, None, "failed", str(e))
-                raise
+    client = BiliClient(credential, max_retries=max_retries)
+    try:
+        await client.repost_dynamic(dynamic_id)
+    except Exception as e:
+        log_action("repost", dynamic_id, None, "failed", str(e))
+        raise
+    log_action("repost", dynamic_id, None, "success")
+    return True
 
 
-async def comment_dynamic(dynamic_id: str, content: str, credential: Credential, max_retries: int = 3) -> bool:
+async def comment_dynamic(
+    dynamic_id: str,
+    content: str,
+    credential: Credential,
+    max_retries: int = 3,
+) -> bool:
     """评论动态"""
-    for attempt in range(max_retries):
-        try:
-            await send_comment(
-                text=content,
-                oid=int(dynamic_id),
-                type_=CommentResourceType.DYNAMIC,
-                credential=credential
-            )
-            log_action("comment", dynamic_id, None, "success")
-            return True
-        except Exception as e:
-            if attempt < max_retries - 1:
-                wait = random.uniform(2, 4)
-                await asyncio.sleep(wait)
-            else:
-                log_action("comment", dynamic_id, None, "failed", str(e))
-                raise
+    client = BiliClient(credential, max_retries=max_retries)
+    try:
+        await client.comment_dynamic(dynamic_id, content)
+    except Exception as e:
+        log_action("comment", dynamic_id, None, "failed", str(e))
+        raise
+    log_action("comment", dynamic_id, None, "success")
+    return True
 
 
-async def like_dynamic(dynamic_id: str, credential: Credential, max_retries: int = 3) -> bool:
+async def like_dynamic(
+    dynamic_id: str,
+    credential: Credential,
+    max_retries: int = 3,
+) -> bool:
     """点赞动态"""
-    for attempt in range(max_retries):
-        try:
-            d = dynamic.Dynamic(dynamic_id=dynamic_id, credential=credential)
-            await d.set_like()
-            log_action("like", dynamic_id, None, "success")
-            return True
-        except Exception as e:
-            if attempt < max_retries - 1:
-                wait = random.uniform(2, 4)
-                await asyncio.sleep(wait)
-            else:
-                log_action("like", dynamic_id, None, "failed", str(e))
-                raise
+    client = BiliClient(credential, max_retries=max_retries)
+    try:
+        await client.like_dynamic(dynamic_id)
+    except Exception as e:
+        log_action("like", dynamic_id, None, "failed", str(e))
+        raise
+    log_action("like", dynamic_id, None, "success")
+    return True
 
 
 async def participate_forward_lottery(
@@ -155,7 +145,11 @@ async def participate_forward_lottery(
     return results
 
 
-async def participate_interactive_lottery(dynamic_id: str, uid: int, credential: Credential):
+async def participate_interactive_lottery(
+    dynamic_id: str,
+    uid: int,
+    credential: Credential,
+):
     """
     参与互动抽奖（通过参与按钮一键完成关注+转发）
     """
@@ -182,21 +176,20 @@ NORMAL_COMMENTS = [
 ]
 
 
-async def delete_dynamic(dynamic_id: str, credential: Credential, max_retries: int = 3) -> bool:
+async def delete_dynamic(
+    dynamic_id: str,
+    credential: Credential,
+    max_retries: int = 3,
+) -> bool:
     """删除动态，返回是否成功"""
-    for attempt in range(max_retries):
-        try:
-            d = dynamic.Dynamic(dynamic_id=dynamic_id, credential=credential)
-            await d.delete()
-            log_action("delete", dynamic_id, None, "success")
-            return True
-        except Exception as e:
-            if attempt < max_retries - 1:
-                wait = random.uniform(2, 4)
-                await asyncio.sleep(wait)
-            else:
-                log_action("delete", dynamic_id, None, "failed", str(e))
-                raise
+    client = BiliClient(credential, max_retries=max_retries)
+    try:
+        await client.delete_dynamic(dynamic_id)
+    except Exception as e:
+        log_action("delete", dynamic_id, None, "failed", str(e))
+        raise
+    log_action("delete", dynamic_id, None, "success")
+    return True
 
 
 async def random_interact_hot(dynamic_id: str, credential: Credential, actions: list = None):

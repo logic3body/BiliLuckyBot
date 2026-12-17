@@ -5,7 +5,7 @@
 import json
 import pathlib
 
-from .fetcher import CLASSIFIED_DIR, LATEST_FILE
+from .paths import CLASSIFIED_DIR, LATEST_FILE
 
 
 def get_card_id(card_data: dict) -> str:
@@ -80,7 +80,12 @@ def save_classified_prizes(categories: dict):
 
 def get_opus_id(opus_info: dict) -> str:
     """从 opus info 中获取动态 ID"""
-    return str(opus_info.get("item", {}).get("basic", {}).get("dynamic_id_str", ""))
+    item = opus_info.get("item", {})
+    return str(
+        item.get("id_str")
+        or item.get("basic", {}).get("dynamic_id_str")
+        or ""
+    )
 
 
 def extract_opus_content(opus_info: dict) -> str:
