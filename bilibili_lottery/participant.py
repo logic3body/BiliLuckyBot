@@ -142,6 +142,16 @@ async def participate_forward_lottery(
             print(f"点赞失败: {e}")
             results["like"] = False
 
+    failed_required = [
+        action
+        for action, required in requirements.items()
+        if required and not results.get(action)
+    ]
+    if failed_required:
+        raise RuntimeError(
+            f"抽奖必要操作未全部成功: {', '.join(failed_required)}"
+        )
+
     return results
 
 

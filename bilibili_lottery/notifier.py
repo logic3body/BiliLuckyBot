@@ -74,15 +74,20 @@ async def check_lottery_winning(credential: Credential, keywords: list = None) -
                         "keyword": kw,
                     }
                     results.append(result)
-                    # 标记为已通知
-                    if item_id:
-                        add_notified_winning(item_id)
                     break  # 匹配到一个关键词就够，不重复添加
 
     except Exception as e:
         print(f"获取通知失败: {e}")
 
     return results
+
+
+def mark_notified_winnings(results: list):
+    """在通知成功送达后记录已通知的中奖消息"""
+    for item in results:
+        item_id = item.get("id")
+        if item_id:
+            add_notified_winning(item_id)
 
 
 def print_winning_notifications(results: list):

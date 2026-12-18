@@ -25,6 +25,7 @@ from bilibili_lottery.participant import (
 from bilibili_lottery.notifier import (
     check_cookie_valid,
     check_lottery_winning,
+    mark_notified_winnings,
     print_winning_notifications,
 )
 from bilibili_lottery.parser import (
@@ -435,9 +436,12 @@ async def cmd_check_lottery():
         print(f"\n正在推送 Server酱...")
         success = serverchan_push(sckey, title, content)
         if success:
+            mark_notified_winnings(results)
             print("推送成功!")
         else:
             print("推送失败，请检查 SCKEY")
+    elif results:
+        mark_notified_winnings(results)
 
 
 async def cmd_check_cookie():
