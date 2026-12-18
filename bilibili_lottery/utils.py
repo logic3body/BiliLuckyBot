@@ -242,6 +242,7 @@ async def ensure_credential(cred=None):
         有效的 Credential（已原地刷新）
     """
     from bilibili_api import Credential
+    from .credential_refresh import refresh_credential
 
     if cred is None:
         data = load_credential()
@@ -252,21 +253,21 @@ async def ensure_credential(cred=None):
     # ── 阶段 1: 主动刷新（cookie 仍有效但即将过期） ──
     if can_refresh:
         try:
-            if await cred.check_refresh():
-                print("🔄 Cookie 即将过期，正在自动刷新...")
-                await cred.refresh()
-                save_credential(credential_to_dict(cred))
-                print("✅ Cookie 刷新成功！")
-                return cred
+            refreshed = await refresh_credential(cred)
         except Exception:
-            pass
+            refreshed = False
+        if refreshed:
+            print("🔄 Cookie 即将过期，已自动刷新")
+            save_credential(credential_to_dict(cred))
+            print("✅ Cookie 刷新成功！")
+            return cred
 
     # ── 阶段 2: cookie 已过期 → 紧急刷新 ──
     if not await cred.check_valid():
         if can_refresh:
             try:
                 print("🔄 Cookie 已过期，正在尝试刷新...")
-                await cred.refresh()
+                await refresh_credential(cred, force=True)
                 save_credential(credential_to_dict(cred))
                 print("✅ Cookie 刷新成功！")
             except Exception as e:

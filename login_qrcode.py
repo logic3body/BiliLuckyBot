@@ -87,7 +87,10 @@ async def main():
     save_credential(credential_to_dict(cred))
 
     print("   凭证已保存到 credential.json")
-    print("   后续自动刷新，无需再次登录")
+    if cred.ac_time_value:
+        print("   后续自动刷新，无需再次登录")
+    else:
+        print("⚠ 未获取到自动刷新令牌，Cookie 过期后需重新扫码登录")
 
 
 if __name__ == "__main__":

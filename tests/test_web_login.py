@@ -113,6 +113,17 @@ class WebLoginSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(qr.calls, 3)
         self.assertEqual(len(saved), 1)
 
+    async def test_success_without_refresh_token_warns(self):
+        qr = FakeQr([QrCodeLoginEvents.DONE])
+        qr.credential.ac_time_value = ""
+        saved = []
+        session = WebLoginSession(qr_factory=lambda: qr, credential_saver=saved.append)
+        await session.refresh()
+        result = await session.poll()
+        self.assertEqual(result["state"], STATE_SUCCESS)
+        self.assertIn("自动刷新令牌", result["message"])
+        self.assertEqual(saved, [qr.credential])
+
     async def test_timeout_then_refresh(self):
         created = []
 

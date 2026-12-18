@@ -238,14 +238,20 @@ class WebLoginSession:
                 return self.snapshot()
 
             if event == QrCodeLoginEvents.DONE:
+                cred = self._qr.get_credential()
                 try:
-                    self._credential_saver(self._qr.get_credential())
+                    self._credential_saver(cred)
                 except Exception as exc:
                     self._state = STATE_ERROR
                     self._message = f"保存凭证失败: {exc}"
                     return self.snapshot()
                 self._state = STATE_SUCCESS
-                self._message = "登录成功，凭证已保存"
+                if getattr(cred, "ac_time_value", ""):
+                    self._message = "登录成功，凭证已保存"
+                else:
+                    self._message = (
+                        "登录成功，但未获取到自动刷新令牌，Cookie 过期后需重新登录"
+                    )
             elif event == QrCodeLoginEvents.TIMEOUT:
                 self._state = STATE_EXPIRED
                 self._message = "二维码已过期，请刷新后重新扫码"

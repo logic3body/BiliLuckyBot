@@ -1,5 +1,6 @@
+import asyncio
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -7,8 +8,10 @@ from bilibili_api.login_v2 import QrCodeLoginEvents
 
 from bilibili_lottery.qr_login import (
     QrLoginSession,
+    _poll_events,
     credential_from_cookies,
     credential_from_query_url,
+    extract_refresh_token,
     fetch_crossdomain_cookies,
     make_qr_png,
     parse_qr_events,
@@ -55,6 +58,33 @@ class QrLoginHelperTests(unittest.TestCase):
         cred = credential_from_query_url(url)
         self.assertEqual(cred.ac_time_value, "ac")
 
+    def test_credential_from_query_url_refresh_token_fallback(self):
+        url = "https://x.test/?bili_jct=jct&SESSDATA=sess&refresh_token=rt"
+        cred = credential_from_query_url(url)
+        self.assertEqual(cred.ac_time_value, "rt")
+
+    def test_extract_refresh_token(self):
+        self.assertEqual(
+            extract_refresh_token({"refresh_token": " rt "}), "rt"
+        )
+        self.assertEqual(
+            extract_refresh_token({"data": {"refresh_token": "nested"}}),
+            "nested",
+        )
+        self.assertEqual(
+            extract_refresh_token(
+                {"url": "https://x.test/cross?refresh_token=url-token"}
+            ),
+            "url-token",
+        )
+        self.assertEqual(
+            extract_refresh_token(
+                {"url": "https://x.test/cross?ac_time_value=ac-url"}
+            ),
+            "ac-url",
+        )
+        self.assertEqual(extract_refresh_token({}), "")
+
     def test_credential_from_cookies(self):
         cred = credential_from_cookies(
             {
@@ -72,6 +102,17 @@ class QrLoginHelperTests(unittest.TestCase):
         self.assertEqual(cred.buvid3, "b3")
         self.assertEqual(cred.buvid4, "b4")
         self.assertEqual(cred.ac_time_value, "refresh-token")
+
+    def test_credential_from_cookies_accepts_refresh_token_cookie(self):
+        cred = credential_from_cookies(
+            {
+                "SESSDATA": "sess",
+                "bili_jct": "jct",
+                "DedeUserID": "42",
+                "refresh_token": "cookie-rt",
+            }
+        )
+        self.assertEqual(cred.ac_time_value, "cookie-rt")
 
     def test_make_qr_png(self):
         data = make_qr_png("https://passport.bilibili.com/h5-app/passport/login/scan")
@@ -252,6 +293,55 @@ class QrLoginSessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cred.buvid3, "b3")
             self.assertEqual(cred.buvid4, "b4")
             mock_buvid.assert_awaited_once()
+
+    async def test_poll_events_passes_source(self):
+        future = asyncio.get_running_loop().create_future()
+        future.set_result({"code": 86101})
+        api_instance = MagicMock()
+        api_instance.update_params.return_value = api_instance
+        api_instance.result = future
+        with patch(
+            "bilibili_lottery.qr_login.Api", return_value=api_instance
+        ) as api_cls:
+            result = await _poll_events("qr-key")
+
+        self.assertEqual(result, {"code": 86101})
+        api_cls.assert_called_once()
+        api_instance.update_params.assert_called_once_with(
+            qrcode_key="qr-key", source="main-fe-header"
+        )
+
+    async def test_crossdomain_cookie_refresh_token_is_captured(self):
+        cookies = {
+            "SESSDATA": "sess",
+            "bili_jct": "jct",
+            "DedeUserID": "42",
+            "buvid3": "b3",
+            "buvid4": "b4",
+            "refresh_token": "cookie-rt",
+        }
+        with (
+            patch(
+                "bilibili_lottery.qr_login._fetch_new_qr",
+                new=AsyncMock(
+                    return_value={"url": "https://scan.test/qr", "qrcode_key": "key"}
+                ),
+            ),
+            patch(
+                "bilibili_lottery.qr_login._poll_events",
+                new=AsyncMock(
+                    return_value={"code": 0, "url": "https://cross.test/ticket"}
+                ),
+            ),
+            patch(
+                "bilibili_lottery.qr_login.fetch_crossdomain_cookies",
+                new=AsyncMock(return_value=cookies),
+            ),
+        ):
+            session = QrLoginSession(credential_validator=AsyncMock(return_value=True))
+            await session.generate_qrcode()
+            self.assertEqual(await session.check_state(), QrCodeLoginEvents.DONE)
+            self.assertEqual(session.get_credential().ac_time_value, "cookie-rt")
 
     async def test_non_success_state_returns_early(self):
         validator = AsyncMock(return_value=True)

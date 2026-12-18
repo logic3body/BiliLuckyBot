@@ -47,6 +47,29 @@ def parse_set_cookie_headers(headers) -> dict:
     return cookies
 
 
+def extract_refresh_token(events: dict) -> str:
+    """从登录轮询响应或其凭证 URL 中提取 refresh_token"""
+    events = events or {}
+    for key in ("refresh_token", "ac_time_value"):
+        value = events.get(key)
+        if value:
+            return str(value).strip()
+    data = events.get("data")
+    if isinstance(data, dict):
+        for key in ("refresh_token", "ac_time_value"):
+            value = data.get(key)
+            if value:
+                return str(value).strip()
+    url = events.get("url", "") or ""
+    if url:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        for key in ("refresh_token", "ac_time_value"):
+            value = (query.get(key) or [""])[0]
+            if value:
+                return value.strip()
+    return ""
+
+
 def credential_from_query_url(url: str, ac_time_value: str = "") -> Credential:
     """旧格式：Cookie 在登录成功 URL 的查询参数中"""
     query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
@@ -55,7 +78,9 @@ def credential_from_query_url(url: str, ac_time_value: str = "") -> Credential:
         sessdata=get("SESSDATA"),
         bili_jct=get("bili_jct"),
         dedeuserid=get("DedeUserID"),
-        ac_time_value=ac_time_value or get("ac_time_value"),
+        ac_time_value=(
+            ac_time_value or get("ac_time_value") or get("refresh_token")
+        ),
     )
 
 
@@ -67,7 +92,11 @@ def credential_from_cookies(cookies: dict, ac_time_value: str = "") -> Credentia
         dedeuserid=cookies.get("DedeUserID", ""),
         buvid3=cookies.get("buvid3", ""),
         buvid4=cookies.get("buvid4", ""),
-        ac_time_value=ac_time_value or cookies.get("ac_time_value", ""),
+        ac_time_value=(
+            ac_time_value
+            or cookies.get("ac_time_value", "")
+            or cookies.get("refresh_token", "")
+        ),
     )
 
 
@@ -101,7 +130,7 @@ async def _fetch_new_qr() -> dict:
 async def _poll_events(qrcode_key: str) -> dict:
     api = LOGIN_API["qrcode"]["web"]["get_events"]
     return await Api(credential=Credential(), **api).update_params(
-        qrcode_key=qrcode_key
+        qrcode_key=qrcode_key, source="main-fe-header"
     ).result
 
 
@@ -157,7 +186,7 @@ class QrLoginSession:
 
     async def _resolve_credential(self, events: dict) -> Credential:
         url = events.get("url", "") or ""
-        ac_time_value = events.get("refresh_token", "") or ""
+        ac_time_value = extract_refresh_token(events)
 
         if "SESSDATA=" in url:
             credential = credential_from_query_url(url, ac_time_value)
