@@ -17,6 +17,7 @@ notified_winnings.json
 state.db
 state.db-wal
 state.db-shm
+.run.lock
 
 # Login artifacts
 credential.json

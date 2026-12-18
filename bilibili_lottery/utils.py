@@ -5,6 +5,7 @@
 import json
 import os
 import pathlib
+import tempfile
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
@@ -33,6 +34,31 @@ COMMENT_PRESETS = [
 LOGS_DIR.mkdir(exist_ok=True)
 
 MAX_LOG_DAYS = 7
+
+
+def atomic_write_json(path: pathlib.Path, data, mode: int = 0o644):
+    """先写入同目录临时文件，再原子替换目标 JSON 文件"""
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def get_today_log_file():
@@ -97,8 +123,7 @@ def save_crawled_ids(ids: list, path: pathlib.Path = CRAWLED_IDS_FILE, max_count
     """保存已爬取动态 ID 列表（保留最近 max_count 条）"""
     ids = ids[-max_count:]
     data = {"ids": ids}
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    atomic_write_json(path, data)
 
 
 def load_participated(path: pathlib.Path = PARTICIPATED_FILE) -> set:
@@ -116,8 +141,7 @@ def load_participated(path: pathlib.Path = PARTICIPATED_FILE) -> set:
 def save_participated(ids: set, path: pathlib.Path = PARTICIPATED_FILE):
     """保存已参与抽奖的动态 ID 集合"""
     data = {"ids": list(ids)}
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    atomic_write_json(path, data)
 
 
 def add_participated(dyn_id: str, path: pathlib.Path = None, memory: set = None):
@@ -154,8 +178,7 @@ def load_notified_winnings(path: pathlib.Path = NOTIFIED_WINNINGS_FILE) -> set:
 def save_notified_winnings(ids: set, path: pathlib.Path = NOTIFIED_WINNINGS_FILE):
     """保存已推送的中奖通知 ID 集合"""
     data = {"ids": list(ids)}
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    atomic_write_json(path, data)
 
 
 def add_notified_winning(winning_id: str, path: pathlib.Path = NOTIFIED_WINNINGS_FILE):
@@ -205,15 +228,7 @@ def load_credential() -> dict:
 
 def save_credential(cred_data: dict, path: pathlib.Path = CREDENTIAL_FILE):
     """保存凭证到 credential.json（原子写入，权限 0600）"""
-    path = pathlib.Path(path)
-    tmp_path = path.with_name(path.name + ".tmp")
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(cred_data, f, indent=2, ensure_ascii=False)
-    try:
-        os.chmod(tmp_path, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp_path, path)
+    atomic_write_json(path, cred_data, mode=0o600)
 
 
 def credential_to_dict(cred) -> dict:

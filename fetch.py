@@ -34,10 +34,12 @@ from bilibili_lottery.parser import (
     parse_forward_requirements,
 )
 from bilibili_lottery.classifier import classify_dynamics
+from bilibili_lottery.locking import AlreadyRunningError, run_lock
 from bilibili_lottery.paths import CLASSIFIED_DIR, LATEST_FILE
 from bilibili_lottery.state import StateStore
 from bilibili_lottery.utils import (
     COMMENT_PRESETS,
+    atomic_write_json,
     clean_old_logs,
     ensure_credential,
     log_action,
@@ -76,15 +78,13 @@ async def cmd_fetch(uid: int):
     classified = classify_dynamics(dynamics)
 
     # 保存 latest.json
-    with open(LATEST_FILE, "w", encoding="utf-8") as f:
-        json.dump(dynamics, f, ensure_ascii=False, indent=2)
+    atomic_write_json(LATEST_FILE, dynamics)
 
     # 保存分类文件
     for cat_name, items in classified.items():
         if items:
             file_path = CLASSIFIED_DIR / f"{cat_name}.json"
-            with open(file_path, "w", encoding="utf-8") as f:
-                json.dump(items, f, ensure_ascii=False, indent=2)
+            atomic_write_json(file_path, items)
 
     print(f"获取完成，共发现:")
     for cat_name, items in classified.items():
@@ -145,16 +145,14 @@ async def cmd_run():
         all_dynamics.extend(dynamics)
 
     # 保存 latest.json
-    with open(LATEST_FILE, "w", encoding="utf-8") as f:
-        json.dump(all_dynamics, f, ensure_ascii=False, indent=2)
+    atomic_write_json(LATEST_FILE, all_dynamics)
 
     # 全量分类（供 cmd_forward / cmd_interact 使用）
     full_classified = classify_dynamics(all_dynamics)
     for cat_name, items in full_classified.items():
         if items:
             file_path = CLASSIFIED_DIR / f"{cat_name.replace('抽奖', '')}.json"
-            with open(file_path, "w", encoding="utf-8") as f:
-                json.dump(items, f, ensure_ascii=False, indent=2)
+            atomic_write_json(file_path, items)
 
     # ---- 阶段 3：逐 UID 参与抽奖 ----
     for uid_idx, (uid, dynamics) in enumerate(uid_dynamics_list):
@@ -685,7 +683,14 @@ def main():
         return
 
     mode = sys.argv[1]
+    try:
+        with run_lock():
+            _dispatch(mode)
+    except AlreadyRunningError as e:
+        print(str(e))
 
+
+def _dispatch(mode: str):
     if mode == "run":
         asyncio.run(cmd_run())
     elif mode == "fetch":

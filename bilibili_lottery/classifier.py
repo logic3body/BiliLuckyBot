@@ -2,10 +2,10 @@
 抽奖分类模块
 """
 
-import json
 import pathlib
 
 from .paths import CLASSIFIED_DIR, LATEST_FILE
+from .utils import atomic_write_json
 
 
 def get_card_id(card_data: dict) -> str:
@@ -74,8 +74,7 @@ def save_classified_prizes(categories: dict):
         if not items:
             continue
         file_path = CLASSIFIED_DIR / f"{cat_name.replace('抽奖', '')}.json"
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(items, f, ensure_ascii=False, indent=2)
+        atomic_write_json(file_path, items)
 
 
 def get_opus_id(opus_info: dict) -> str:
