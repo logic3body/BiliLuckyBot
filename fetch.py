@@ -3,18 +3,16 @@ CLI 入口
 """
 
 import asyncio
-import importlib
 import json
 import random
 import sys
 
 from bilibili_lottery.bili_client import BiliClient
 from bilibili_lottery.sources import (
-    fetch_follow_lotteries,
+    FollowFeedSource,
+    TargetAccountSource,
     fetch_own_dynamics,
-    fetch_up_dynamics,
-    get_dynamic_author_uid,
-    get_dynamic_content,
+    get_dynamic_detail,
 )
 from bilibili_lottery.participant import (
     delete_dynamic,
@@ -30,13 +28,22 @@ from bilibili_lottery.notifier import (
 )
 from bilibili_lottery.parser import (
     extract_dynamic_id,
-    extract_opus_links,
     parse_forward_requirements,
 )
 from bilibili_lottery.classifier import classify_dynamics
+from bilibili_lottery.config_loader import load_config
+from bilibili_lottery.discovery import (
+    DEFAULT_DISCOVERY_KEYWORDS,
+    discover_sources,
+)
 from bilibili_lottery.locking import AlreadyRunningError, run_lock
 from bilibili_lottery.paths import CLASSIFIED_DIR, LATEST_FILE
-from bilibili_lottery.state import StateStore
+from bilibili_lottery.state import (
+    DISCOVERED_STATUS_CANDIDATE,
+    DISCOVERED_STATUS_ENABLED,
+    DISCOVERED_STATUS_IGNORED,
+    StateStore,
+)
 from bilibili_lottery.utils import (
     COMMENT_PRESETS,
     atomic_write_json,
@@ -58,7 +65,7 @@ def _get_state() -> StateStore:
 async def cmd_fetch(uid: int):
     """获取动态并分类"""
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return
@@ -68,7 +75,9 @@ async def cmd_fetch(uid: int):
     max_age = getattr(user_config, "MAX_DYNAMIC_AGE_HOURS", 168)
 
     print(f"正在获取 UID {uid} 的动态...")
-    dynamics = await fetch_up_dynamics(uid, client, limit=20, max_age_hours=max_age)
+    source = TargetAccountSource(uid, max_age_hours=max_age)
+    fetched = await source.fetch(client, limit=20)
+    dynamics = fetched.raw_dynamics
 
     if not dynamics:
         print("没有新的动态")
@@ -97,7 +106,7 @@ async def cmd_fetch(uid: int):
 async def cmd_run():
     """执行完整工作流（支持多目标 UID）"""
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return
@@ -108,30 +117,53 @@ async def cmd_run():
     cred = await ensure_credential()
     client = BiliClient(cred)
 
-    # 构建 UID 列表：主目标 + 额外汇总号
+    max_age = getattr(user_config, "MAX_DYNAMIC_AGE_HOURS", 168)
+    max_process = getattr(user_config, "MAX_DYNAMICS_TO_PROCESS", 2)
+    flat_uids = set(getattr(user_config, "FLAT_FORWARD_UIDS", []))
+    store = _get_state()
+
+    # 构建 UID 列表：主目标 + 额外汇总号 + 已确认的自动发现来源
     uids = [user_config.TARGET_UID]
     extra = getattr(user_config, "TARGET_UIDS", [])
     uids.extend(extra)
+    for discovered_uid, discovered_flat in store.enabled_discovered_sources():
+        uids.append(discovered_uid)
+        if discovered_flat:
+            flat_uids.add(discovered_uid)
+    uids = list(dict.fromkeys(uids))
 
-    max_age = getattr(user_config, "MAX_DYNAMIC_AGE_HOURS", 168)
-    max_process = getattr(user_config, "MAX_DYNAMICS_TO_PROCESS", 2)
-    store = _get_state()
-
-    # ---- 阶段 1：获取所有 UID 的动态 ----
+    # ---- 阶段 1：通过来源适配器获取所有 UID 的动态 ----
     uid_dynamics_list = []
-    for uid in uids:
+    for uid_idx, uid in enumerate(uids):
         print(f"\n正在获取 UID {uid} 的动态...")
-        dynamics = await fetch_up_dynamics(uid, client, limit=20,
-                                           max_age_hours=max_age,
-                                           skip_ids=store.skip_ids())
-        if not dynamics:
+        source = TargetAccountSource(
+            uid,
+            flat=uid in flat_uids,
+            max_age_hours=max_age,
+        )
+        cursor_key = f"target:{uid}"
+        previous_cursor = store.get_cursor(cursor_key)
+        fetched = await source.fetch(
+            client,
+            limit=20,
+            process_limit=max_process,
+            skip_ids=store.skip_ids(),
+            cursor=previous_cursor,
+        )
+        if fetched.next_cursor and fetched.next_cursor != previous_cursor:
+            store.set_cursor(cursor_key, fetched.next_cursor)
+        if not fetched.raw_dynamics:
             print(f"  UID {uid}: 没有新的动态")
         else:
-            print(f"  UID {uid}: 获取到 {len(dynamics)} 条动态")
-            uid_dynamics_list.append((uid, dynamics))
+            print(f"  UID {uid}: 获取到 {len(fetched.raw_dynamics)} 条动态")
+            uid_dynamics_list.append((
+                uid,
+                fetched.raw_dynamics,
+                fetched.candidates,
+            ))
 
         # UID 间间隔，避免风控
-        if len(uid_dynamics_list) < len(uids):
+        if uid_idx < len(uids) - 1:
             await asyncio.sleep(random.uniform(3, 6))
 
     if not uid_dynamics_list:
@@ -141,7 +173,7 @@ async def cmd_run():
 
     # ---- 阶段 2：合并动态、保存分类文件 ----
     all_dynamics = []
-    for _, dynamics in uid_dynamics_list:
+    for _, dynamics, _ in uid_dynamics_list:
         all_dynamics.extend(dynamics)
 
     # 保存 latest.json
@@ -155,7 +187,7 @@ async def cmd_run():
             atomic_write_json(file_path, items)
 
     # ---- 阶段 3：逐 UID 参与抽奖 ----
-    for uid_idx, (uid, dynamics) in enumerate(uid_dynamics_list):
+    for uid_idx, (uid, dynamics, candidates) in enumerate(uid_dynamics_list):
         # UID 间间隔（最后一个不需要）
         if uid_idx > 0:
             wait = random.uniform(15, 30)
@@ -166,29 +198,27 @@ async def cmd_run():
         print(f"  处理 UID {uid} 的抽奖")
         print(f"{'='*50}")
 
-        # 读取 flat UID 列表
-        flat_uids = getattr(user_config, "FLAT_FORWARD_UIDS", [])
-
-        # 只取最新 N 条动态参与抽奖
-        dynamics_to_process = dynamics[:max_process]
+        forward_candidates = [
+            c for c in candidates if c.kind == "forward"
+        ]
+        interact_candidates = [
+            c for c in candidates if c.kind == "interact"
+        ]
 
         if uid in flat_uids:
-            # "平铺转发"模式：直接从内容提取链接，全部当转发抽奖处理
-            classified = {"forward": [], "charge": [], "subscribe": [], "interact": []}
-            for opus_info in dynamics_to_process:
-                items = extract_opus_links(opus_info)
-                classified["forward"].extend(items)
-            print(f"平铺模式: 提取到 {len(classified['forward'])} 个抽奖链接")
+            print(f"平铺模式: 提取到 {len(forward_candidates)} 个抽奖链接")
         else:
-            classified = classify_dynamics(dynamics_to_process)
-            print(f"分类结果: 转发抽奖 {len(classified['forward'])} 个, 互动抽奖 {len(classified['interact'])} 个")
+            print(
+                f"分类结果: 转发抽奖 {len(forward_candidates)} 个, "
+                f"互动抽奖 {len(interact_candidates)} 个"
+            )
 
-        print(f"（仅处理最新 {len(dynamics_to_process)} 条动态中的抽奖）")
+        print(f"（仅处理最新 {min(len(dynamics), max_process)} 条动态中的抽奖）")
 
         # 处理转发抽奖
-        for item in classified["forward"]:
-            url = item.get("url", "")
-            dyn_id = extract_dynamic_id(url)
+        for candidate in forward_candidates:
+            url = candidate.url
+            dyn_id = candidate.dyn_id
 
             if not dyn_id:
                 print(f"无法提取动态 ID: {url}")
@@ -198,19 +228,20 @@ async def cmd_run():
                 print(f"动态 {dyn_id} 已参与或已超过重试上限，跳过")
                 continue
 
-            print(f"\n=== 处理转发抽奖: {item['name'][:30]}... ===")
+            print(f"\n=== 处理转发抽奖: {candidate.name[:30]}... ===")
             print(f"URL: {url}")
             print(f"动态 ID: {dyn_id}")
 
-            author_uid = item.get("author_uid", "")
+            author_uid = candidate.author_uid
             try:
-                # 获取动态内容和作者 UID
-                content = await get_dynamic_content(dyn_id, client)
-                author_uid = await get_dynamic_author_uid(dyn_id, client)
+                # 单次详情请求同时获取正文和作者 UID
+                content, author_uid = await get_dynamic_detail(dyn_id, client)
                 print(f"动态内容: {content[:50]}...")
                 print(f"作者 UID: {author_uid}")
 
-                requirements = parse_forward_requirements(content)
+                requirements = parse_forward_requirements(
+                    content, require_match=True
+                )
                 print(f"解析要求: {requirements}")
 
                 random_comment = random.choice(COMMENT_PRESETS)
@@ -238,9 +269,9 @@ async def cmd_run():
             await asyncio.sleep(random.uniform(5, 10))
 
         # 处理互动抽奖
-        for item in classified["interact"]:
-            url = item.get("url", "")
-            dyn_id = extract_dynamic_id(url)
+        for candidate in interact_candidates:
+            url = candidate.url
+            dyn_id = candidate.dyn_id
 
             if not dyn_id:
                 print(f"无法提取动态 ID: {url}")
@@ -250,14 +281,14 @@ async def cmd_run():
                 print(f"动态 {dyn_id} 已参与或已超过重试上限，跳过")
                 continue
 
-            print(f"\n=== 处理互动抽奖: {item['name'][:30]}... ===")
+            print(f"\n=== 处理互动抽奖: {candidate.name[:30]}... ===")
             print(f"URL: {url}")
             print(f"动态 ID: {dyn_id}")
 
-            author_uid = item.get("author_uid", "")
+            author_uid = candidate.author_uid
             try:
-                # 获取作者 UID
-                author_uid = await get_dynamic_author_uid(dyn_id, client)
+                # 单次详情请求获取作者 UID
+                _, author_uid = await get_dynamic_detail(dyn_id, client)
                 print(f"作者 UID: {author_uid}")
 
                 result = await participate_interactive_lottery(dyn_id, author_uid, cred)
@@ -277,8 +308,8 @@ async def cmd_run():
                 )
                 print(f"已记录失败（可重试）: {dyn_id}")
 
-            # 间隔
-            await asyncio.sleep(random.uniform(5, 10))
+        # 间隔
+        await asyncio.sleep(random.uniform(5, 10))
 
     print("\n工作流执行完成")
 
@@ -286,7 +317,7 @@ async def cmd_run():
 async def cmd_forward():
     """处理转发抽奖（独立运行）"""
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return
@@ -318,9 +349,10 @@ async def cmd_forward():
 
         author_uid = item.get("author_uid", "")
         try:
-            content = await get_dynamic_content(dyn_id, client)
-            author_uid = await get_dynamic_author_uid(dyn_id, client)
-            requirements = parse_forward_requirements(content)
+            content, author_uid = await get_dynamic_detail(dyn_id, client)
+            requirements = parse_forward_requirements(
+                content, require_match=True
+            )
 
             random_comment = random.choice(COMMENT_PRESETS)
             result = await participate_forward_lottery(
@@ -346,7 +378,7 @@ async def cmd_forward():
 async def cmd_interact():
     """处理互动抽奖（独立运行）"""
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return
@@ -378,7 +410,7 @@ async def cmd_interact():
 
         author_uid = item.get("author_uid", "")
         try:
-            author_uid = await get_dynamic_author_uid(dyn_id, client)
+            _, author_uid = await get_dynamic_detail(dyn_id, client)
             print(f"作者 UID: {author_uid}")
 
             result = await participate_interactive_lottery(dyn_id, author_uid, cred)
@@ -401,7 +433,7 @@ async def cmd_interact():
 async def cmd_check_lottery():
     """检测可能的中奖通知"""
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return
@@ -445,7 +477,7 @@ async def cmd_check_lottery():
 async def cmd_check_cookie():
     """检查 Cookie 是否有效，失效时推送通知"""
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return
@@ -480,7 +512,7 @@ async def cmd_check_cookie():
 async def cmd_random_interact(count: int = 3):
     """随机互动热门动态（模拟正常用户行为）"""
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return
@@ -527,7 +559,7 @@ async def cmd_random_interact(count: int = 3):
 async def cmd_follow():
     """处理关注动态流中的抽奖"""
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return
@@ -550,10 +582,14 @@ async def cmd_follow():
     store = _get_state()
 
     print("正在扫描关注动态流...")
-    candidates = await fetch_follow_lotteries(
-        client, limit=scan_limit, skip_ids=store.skip_ids(),
+    source = FollowFeedSource()
+    fetched = await source.fetch(
+        client,
+        limit=scan_limit,
+        skip_ids=store.skip_ids(),
         exclude_uids=exclude_uids,
     )
+    candidates = fetched.candidates
 
     if not candidates:
         print("没有找到抽奖动态")
@@ -562,33 +598,36 @@ async def cmd_follow():
     print(f"将参与 {len(candidates)} 条抽奖动态\n")
 
     for i, c in enumerate(candidates, 1):
-        dyn_id = c["dyn_id"]
+        dyn_id = c.dyn_id
         if not store.should_process(dyn_id):
             continue
 
-        print(f"[{i}/{len(candidates)}] {c['author_name']}: ", end="")
-        print(f"{c['content'][:80]}...")
+        print(f"[{i}/{len(candidates)}] {c.author_name}: ", end="")
+        print(f"{c.content[:80]}...")
 
         try:
-            requirements = parse_forward_requirements(c["content"])
+            requirements = parse_forward_requirements(
+                c.content, require_match=True
+            )
             print(f"  解析要求: {requirements}")
 
             random_comment = random.choice(COMMENT_PRESETS)
             result = await participate_forward_lottery(
-                dyn_id, c["author_uid"], requirements, cred,
+                dyn_id, c.author_uid, requirements, cred,
                 comment_content=random_comment
             )
             print(f"  结果: {result}")
 
             store.mark_participated(
-                dyn_id, action="follow", author_uid=c["author_uid"]
+                dyn_id, action="follow", author_uid=c.author_uid, url=c.url
             )
 
         except Exception as e:
             print(f"  处理失败: {e}")
-            log_action("process_follow", dyn_id, c["author_uid"], "failed", str(e))
+            log_action("process_follow", dyn_id, c.author_uid, "failed", str(e))
             store.mark_failed(
-                dyn_id, str(e), action="follow", author_uid=c["author_uid"]
+                dyn_id, str(e), action="follow",
+                author_uid=c.author_uid, url=c.url
             )
 
         await asyncio.sleep(random.uniform(5, 10))
@@ -601,7 +640,7 @@ async def cmd_clean(days: int = 30, confirm: bool = False):
     from datetime import datetime
 
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return
@@ -667,6 +706,106 @@ async def cmd_clean(days: int = 30, confirm: bool = False):
     print(f"\n清理完成: 成功 {success_count}, 失败 {fail_count}, 共 {len(old_dynamics)} 条")
 
 
+def _print_discovered_sources(store: StateStore, status: str | None = None):
+    rows = store.list_discovered_sources(status=status)
+    if not rows:
+        print("没有符合条件的候选来源")
+        return
+
+    print(f"{'UID':<20} {'昵称':<18} {'来源':<18} {'命中':<6} {'模式':<6} {'状态':<10} 示例")
+    print("-" * 110)
+    for row in rows:
+        mode = "平铺" if row["flat"] else "分类"
+        name = (row["name"] or "")[:16]
+        source = (row["source"] or "")[:16]
+        print(
+            f"{row['uid']:<20} {name:<18} {source:<18} "
+            f"{row['hit_count']:<6} {mode:<6} {row['status']:<10} "
+            f"{row['sample_url']}"
+        )
+
+
+async def cmd_discover():
+    """扫描关注流和用户搜索结果，自动发现潜在抽奖聚合账号"""
+    try:
+        user_config = load_config()
+    except ModuleNotFoundError:
+        print("请先创建 config.py 文件")
+        return
+
+    cred = await ensure_credential()
+    client = BiliClient(cred)
+    store = _get_state()
+
+    exclude_uids = set()
+    target_uid = getattr(user_config, "TARGET_UID", None)
+    if target_uid:
+        exclude_uids.add(target_uid)
+    exclude_uids.update(getattr(user_config, "TARGET_UIDS", []) or [])
+    exclude_uids.update(getattr(user_config, "EXCLUDE_UIDS", []) or [])
+    try:
+        self_info = await client.get_self_info()
+        self_uid = self_info.get("mid") if isinstance(self_info, dict) else None
+        if self_uid:
+            exclude_uids.add(self_uid)
+    except Exception as e:
+        print(f"获取当前账号信息失败，继续发现: {e}")
+
+    keywords = getattr(
+        user_config,
+        "DISCOVERY_KEYWORDS",
+        list(DEFAULT_DISCOVERY_KEYWORDS),
+    )
+    if isinstance(keywords, str):
+        keywords = [keywords]
+    follow_limit = int(getattr(user_config, "DISCOVERY_FOLLOW_LIMIT", 200))
+    min_links = int(getattr(user_config, "DISCOVERY_MIN_LINKS", 2))
+    search_pages = int(getattr(user_config, "DISCOVERY_SEARCH_PAGES", 1))
+
+    print("正在自动发现潜在聚合账号...")
+    summary = await discover_sources(
+        client,
+        store,
+        follow_limit=follow_limit,
+        keywords=keywords,
+        search_pages=search_pages,
+        exclude_uids=exclude_uids,
+        min_links=min_links,
+    )
+
+    print(
+        f"扫描关注流 {summary.scanned_follow} 条，候选命中 "
+        f"{summary.follow_hits} 条；搜索用户 {summary.scanned_search} 个，"
+        f"候选命中 {summary.search_hits} 个；新增记录 {summary.new_records} 条"
+    )
+    print("\n当前候选来源:")
+    _print_discovered_sources(store, DISCOVERED_STATUS_CANDIDATE)
+
+
+def cmd_list_sources():
+    store = _get_state()
+    _print_discovered_sources(store)
+
+
+def cmd_update_source(action: str, uid: str, flat: bool = False):
+    status_map = {
+        "enable": DISCOVERED_STATUS_ENABLED,
+        "ignore": DISCOVERED_STATUS_IGNORED,
+        "reset": DISCOVERED_STATUS_CANDIDATE,
+    }
+    status = status_map.get(action)
+    if not status:
+        print(f"未知操作: {action}")
+        return
+
+    store = _get_state()
+    flat_value = True if flat else None
+    if not store.set_discovered_source_status(uid, status, flat=flat_value):
+        print(f"未找到候选来源 UID: {uid}")
+        return
+    print(f"已将 UID {uid} 设置为 {status}")
+
+
 def main():
     if len(sys.argv) < 2:
         print("用法:")
@@ -679,6 +818,11 @@ def main():
         print("  python fetch.py follow          - 参与关注动态流中的抽奖")
         print("  python fetch.py random [N]       - 随机转发 N 条热门动态（默认 3）")
         print("  python fetch.py clean [--days N] [--confirm] - 清理 N 天前的旧动态（默认 30）")
+        print("  python fetch.py discover         - 自动发现潜在聚合账号")
+        print("  python fetch.py sources          - 查看候选来源")
+        print("  python fetch.py sources enable <uid> [--flat] - 启用候选来源")
+        print("  python fetch.py sources ignore <uid>          - 忽略候选来源")
+        print("  python fetch.py sources reset <uid>           - 恢复为候选")
         print("  python login_qrcode.py            - 扫码登录（替代手动复制 cookie）")
         return
 
@@ -712,6 +856,17 @@ def _dispatch(mode: str):
     elif mode == "random":
         count = int(sys.argv[2]) if len(sys.argv) > 2 else 3
         asyncio.run(cmd_random_interact(count))
+    elif mode == "discover":
+        asyncio.run(cmd_discover())
+    elif mode == "sources":
+        args = sys.argv[2:]
+        if not args:
+            cmd_list_sources()
+        elif args[0] in ("enable", "ignore", "reset") and len(args) >= 2:
+            flat_flag = "--flat" in args[2:]
+            cmd_update_source(args[0], args[1], flat=flat_flag)
+        else:
+            print("用法: python fetch.py sources [enable|ignore|reset <uid> [--flat]]")
     elif mode == "clean":
         days = 30
         confirm = False

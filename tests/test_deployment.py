@@ -1,0 +1,69 @@
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class DeploymentPathsTests(unittest.TestCase):
+    def test_data_dir_env_redirects_runtime_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["BILI_LOTTERY_DATA_DIR"] = tmp
+            code = (
+                "from bilibili_lottery import paths\n"
+                "print(paths.STATE_DB_FILE)\n"
+                "print(paths.CREDENTIAL_FILE)\n"
+                "print(paths.CONFIG_FILE)\n"
+                "print(paths.DYNAMICS_DIR)\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=PROJECT_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            lines = result.stdout.strip().splitlines()
+            self.assertEqual(
+                lines,
+                [
+                    str(Path(tmp) / "state.db"),
+                    str(Path(tmp) / "credential.json"),
+                    str(Path(tmp) / "config.py"),
+                    str(Path(tmp) / "dynamics"),
+                ],
+            )
+
+    def test_config_loaded_from_data_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.py"
+            config_path.write_text("TARGET_UID = 123456\n", encoding="utf-8")
+            env = dict(os.environ)
+            env["BILI_LOTTERY_DATA_DIR"] = tmp
+            code = (
+                "from bilibili_lottery.config_loader import load_config\n"
+                "config = load_config()\n"
+                "print(config.TARGET_UID)\n"
+                "print(config.__file__)\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=PROJECT_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(
+                result.stdout.strip().splitlines(),
+                ["123456", str(config_path)],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

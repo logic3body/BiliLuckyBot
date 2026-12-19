@@ -9,6 +9,7 @@ from datetime import datetime
 from bilibili_api import Credential
 
 from .bili_client import BiliClient
+from .config_loader import load_config
 from .utils import serverchan_push, log_winning, load_notified_winnings, add_notified_winning
 
 LOTTERY_KEYWORDS = ["恭喜", "中奖", "获奖", "抽中"]
@@ -111,10 +112,8 @@ def print_winning_notifications(results: list):
 
 async def main():
     """测试用主函数"""
-    import importlib
-
     try:
-        user_config = importlib.import_module("config")
+        user_config = load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
         return

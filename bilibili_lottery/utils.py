@@ -31,7 +31,7 @@ COMMENT_PRESETS = [
     "来了来了",
 ]
 
-LOGS_DIR.mkdir(exist_ok=True)
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_LOG_DAYS = 7
 
@@ -222,8 +222,8 @@ def load_credential() -> dict:
                 return json.load(f)
         except (json.JSONDecodeError, IOError):
             pass
-    import config as _config
-    return dict(_config.CREDENTIAL)
+    from .config_loader import load_config
+    return dict(load_config().CREDENTIAL)
 
 
 def save_credential(cred_data: dict, path: pathlib.Path = CREDENTIAL_FILE):

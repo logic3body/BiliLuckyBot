@@ -115,6 +115,24 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(opus_info, {"item": {"id_str": "1"}})
         fake_dynamic.turn_to_opus.assert_called_once_with()
 
+    async def test_search_users(self):
+        mock_search = AsyncMock(return_value={"result": [{"mid": 1}]})
+        with patch(
+            "bilibili_lottery.bili_client.search.search_by_type",
+            mock_search,
+        ):
+            result = await self.client.search_users(
+                "抽奖", page=2, page_size=10
+            )
+
+        self.assertEqual(result, {"result": [{"mid": 1}]})
+        mock_search.assert_awaited_once()
+        kwargs = mock_search.await_args.kwargs
+        self.assertEqual(kwargs["keyword"], "抽奖")
+        self.assertEqual(kwargs["search_type"].value, "bili_user")
+        self.assertEqual(kwargs["page"], 2)
+        self.assertEqual(kwargs["page_size"], 10)
+
     async def test_feed_page_methods(self):
         mock_page = AsyncMock(return_value={"items": []})
         with patch(
@@ -130,13 +148,69 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
             )
 
             mock_page.reset_mock()
-            result = await self.client.get_user_feed_page(123, offset=88)
+            fake_user = MagicMock()
+            fake_user.get_dynamics_new = AsyncMock(return_value={"items": []})
+            fake_user_cls = MagicMock(return_value=fake_user)
+            with patch(
+                "bilibili_lottery.bili_client.user.User",
+                fake_user_cls,
+            ):
+                result = await self.client.get_user_feed_page(123, offset=88)
             self.assertEqual(result, {"items": []})
-            mock_page.assert_awaited_once_with(
+            fake_user_cls.assert_any_call(
+                uid=123,
                 credential=self.cred,
-                host_mid=123,
-                offset=88,
             )
+            fake_user.get_dynamics_new.assert_awaited_once_with(offset="88")
+
+    async def test_get_opus_page_links(self):
+        captured = {}
+
+        class FakeResponse:
+            status = 200
+
+            async def text(self):
+                return (
+                    '<div class="opus-module-content">'
+                    '<a href="//t.bilibili.com/123?from=page">抽奖</a>'
+                    "</div>"
+                )
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class FakeSession:
+            def __init__(self, **kwargs):
+                captured["session"] = kwargs
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def get(self, url):
+                captured["url"] = url
+                return FakeResponse()
+
+        with patch(
+            "bilibili_lottery.bili_client.aiohttp.ClientSession",
+            FakeSession,
+        ):
+            result = await self.client.get_opus_page_links("123")
+
+        self.assertEqual(
+            result,
+            [{"name": "抽奖", "url": "https://t.bilibili.com/123"}],
+        )
+        self.assertEqual(
+            captured["url"],
+            "https://www.bilibili.com/opus/123",
+        )
+        self.assertIn("User-Agent", captured["session"]["headers"])
 
     async def test_get_dynamic_info(self):
         fake_dynamic = MagicMock()
@@ -193,9 +267,48 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake_user.modify_relation.await_count, 1)
         mock_sleep.assert_not_awaited()
 
+    async def test_repost_dynamic_uses_web_feed_api(self):
+        captured = {}
+
+        class FakeApi:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+            def update_params(self, **params):
+                captured["params"] = params
+                return self
+
+            def update_data(self, **data):
+                captured["data"] = data
+                return self
+
+            @property
+            async def result(self):
+                return {"dyn_id_str": "222"}
+
+        with patch("bilibili_lottery.bili_client.Api", FakeApi):
+            await self.client.repost_dynamic("111", content="测试转发")
+
+        self.assertEqual(
+            captured["url"],
+            "https://api.bilibili.com/x/dynamic/feed/create/dyn",
+        )
+        self.assertEqual(captured["method"], "POST")
+        self.assertTrue(captured["verify"])
+        self.assertTrue(captured["no_csrf"])
+        self.assertTrue(captured["json_body"])
+        self.assertIs(captured["credential"], self.cred)
+        self.assertEqual(
+            captured["params"],
+            {"platform": "web", "csrf": "jct"},
+        )
+        self.assertEqual(captured["data"]["web_repost_src"], {
+            "dyn_id_str": "111"
+        })
+        self.assertEqual(captured["data"]["dyn_req"]["scene"], 4)
+
     async def test_write_operations(self):
         fake_dynamic = MagicMock()
-        fake_dynamic.repost = AsyncMock(return_value="ok")
         fake_dynamic.set_like = AsyncMock(return_value="ok")
         fake_dynamic.delete = AsyncMock(return_value="ok")
         fake_cls = MagicMock(return_value=fake_dynamic)
@@ -205,12 +318,10 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
             patch("bilibili_lottery.bili_client.dynamic.Dynamic", fake_cls),
             patch("bilibili_lottery.bili_client.send_comment", mock_comment),
         ):
-            await self.client.repost_dynamic("111")
             await self.client.comment_dynamic("111", "参与抽奖")
             await self.client.like_dynamic("111")
             await self.client.delete_dynamic("111")
 
-        fake_dynamic.repost.assert_awaited_once_with()
         fake_dynamic.set_like.assert_awaited_once_with()
         fake_dynamic.delete.assert_awaited_once_with()
         mock_comment.assert_awaited_once_with(
@@ -219,7 +330,7 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
             type_=CommentResourceType.DYNAMIC,
             credential=self.cred,
         )
-        self.assertEqual(fake_cls.call_count, 3)
+        self.assertEqual(fake_cls.call_count, 2)
 
 
 if __name__ == "__main__":

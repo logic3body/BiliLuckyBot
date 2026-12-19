@@ -12,20 +12,20 @@ QR 码登录工具。
 """
 
 import asyncio
-import os
 
 from bilibili_api.login_v2 import QrCodeLoginEvents
 
+from bilibili_lottery.paths import DATA_ROOT
 from bilibili_lottery.qr_login import QrLoginSession
 from bilibili_lottery.utils import credential_to_dict, save_credential
 
-QR_CODE_FILE = "qrcode.png"
+QR_CODE_FILE = DATA_ROOT / "qrcode.png"
 
 
 async def _save_qr_image(qr: QrLoginSession):
     with open(QR_CODE_FILE, "wb") as f:
         f.write(qr.get_qrcode_png())
-    print(f"二维码图片: {os.path.abspath(QR_CODE_FILE)}")
+    print(f"二维码图片: {QR_CODE_FILE}")
 
 
 async def main():

@@ -3,13 +3,17 @@
 import asyncio
 import random
 
-from bilibili_api import Credential, dynamic, session, user
+import aiohttp
+from bilibili_api import Credential, dynamic, search, session, user
 from bilibili_api.comment import CommentResourceType, send_comment
 from bilibili_api.dynamic import DynamicType
 from bilibili_api.utils.network import Api
 from bilibili_api.utils.utils import get_api
 
+from .parser import parse_opus_page_links
+
 DYNAMIC_API = get_api("dynamic")
+_OPUS_PAGE_TIMEOUT = aiohttp.ClientTimeout(total=20)
 
 
 class BiliClient:
@@ -94,13 +98,56 @@ class BiliClient:
         )
 
     async def get_user_feed_page(self, uid: int, offset=None) -> dict:
-        """获取指定用户动态流的一页数据"""
+        """获取指定用户动态流的一页数据（新版空间动态接口）"""
         return await self._call(
             "获取动态失败",
-            lambda: dynamic.get_dynamic_page_info(
+            lambda: user.User(
+                uid=uid,
                 credential=self.credential,
-                host_mid=uid,
-                offset=offset,
+            ).get_dynamics_new(offset=str(offset or "")),
+        )
+
+    async def get_opus_page_links(self, dynamic_id: str) -> list:
+        """获取图文动态页面正文中的动态链接"""
+        async def operation():
+            url = f"https://www.bilibili.com/opus/{dynamic_id}"
+            headers = {
+                "User-Agent": (
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+                ),
+                "Referer": "https://www.bilibili.com/",
+            }
+            async with aiohttp.ClientSession(
+                timeout=_OPUS_PAGE_TIMEOUT,
+                headers=headers,
+            ) as client:
+                async with client.get(url) as response:
+                    if response.status != 200:
+                        raise RuntimeError(f"HTTP {response.status}")
+                    html = await response.text()
+            return parse_opus_page_links(html)
+
+        return await self._call(
+            "获取图文正文失败",
+            operation,
+            base_delay=2.0,
+        )
+
+    async def search_users(
+        self,
+        keyword: str,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict:
+        """按关键词搜索用户，用于发现潜在抽奖汇总账号"""
+        return await self._call(
+            "搜索用户失败",
+            lambda: search.search_by_type(
+                keyword=keyword,
+                search_type=search.SearchObjectType.USER,
+                page=page,
+                page_size=page_size,
             ),
         )
 
@@ -130,15 +177,49 @@ class BiliClient:
 
         return await self._call("关注失败", operation, base_delay=2.0)
 
-    async def repost_dynamic(self, dynamic_id: str) -> None:
-        """转发动态"""
-        await self._call(
-            "转发失败",
-            lambda: dynamic.Dynamic(
-                dynamic_id=dynamic_id,
+    async def repost_dynamic(
+        self,
+        dynamic_id: str,
+        content: str = "转发动态",
+    ) -> None:
+        """转发动态（新版 Web 动态发布接口）"""
+        async def operation():
+            api = Api(
+                url="https://api.bilibili.com/x/dynamic/feed/create/dyn",
+                method="POST",
+                verify=True,
+                no_csrf=True,
+                json_body=True,
                 credential=self.credential,
-            ).repost(),
-        )
+            )
+            api.update_params(
+                platform="web",
+                csrf=self.credential.bili_jct,
+            )
+            api.update_data(
+                dyn_req={
+                    "scene": 4,
+                    "content": {
+                        "contents": [
+                            {
+                                "raw_text": content,
+                                "type": 1,
+                                "biz_id": "",
+                            }
+                        ]
+                    },
+                    "meta": {
+                        "app_meta": {
+                            "from": "create.dynamic.web",
+                            "mobi_app": "web",
+                        }
+                    },
+                },
+                web_repost_src={"dyn_id_str": str(dynamic_id)},
+            )
+            return await api.result
+
+        await self._call("转发失败", operation)
 
     async def comment_dynamic(self, dynamic_id: str, content: str) -> None:
         """评论动态"""

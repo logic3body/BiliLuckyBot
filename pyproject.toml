@@ -5,6 +5,8 @@ description = "Bilibili lottery tool"
 requires-python = ">=3.10"
 dependencies = [
     "aiohttp>=3.9",
+    "beautifulsoup4>=4.15.0",
     "bilibili-api-python>=17.0.0",
+    "lxml>=6.1.1",
     "pyyaml>=6.0",
 ]

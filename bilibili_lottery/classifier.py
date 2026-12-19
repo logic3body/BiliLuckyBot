@@ -2,10 +2,38 @@
 抽奖分类模块
 """
 
-import pathlib
+import re
 
-from .paths import CLASSIFIED_DIR, LATEST_FILE
+from .normalize import (
+    extract_author_uid as _extract_author_uid,
+    extract_text,
+    iter_content_blocks,
+)
+from .paths import CLASSIFIED_DIR
 from .utils import atomic_write_json
+
+CATEGORY_NAMES = ("转发抽奖", "充电抽奖", "预约抽奖", "互动抽奖")
+CATEGORY_TO_KIND = {
+    "转发抽奖": "forward",
+    "充电抽奖": "charge",
+    "预约抽奖": "subscribe",
+    "互动抽奖": "interact",
+}
+CATEGORY_ALIASES = {
+    "转发抽奖": "转发抽奖",
+    "转发": "转发抽奖",
+    "充电抽奖": "充电抽奖",
+    "充电": "充电抽奖",
+    "预约抽奖": "预约抽奖",
+    "预约": "预约抽奖",
+    "互动抽奖": "互动抽奖",
+    "互动": "互动抽奖",
+}
+
+
+def _match_category(text: str) -> str:
+    cleaned = re.sub(r"[\s【】\[\]（）()：:·•\-—]+", "", text or "")
+    return CATEGORY_ALIASES.get(cleaned, "")
 
 
 def get_card_id(card_data: dict) -> str:
@@ -18,52 +46,26 @@ def get_card_id(card_data: dict) -> str:
 
 
 def parse_classified_prizes(opus_info: dict) -> dict:
-    """解析 opus 信息，分类提取奖品（用于旧版 opus 格式）"""
-    categories = {
-        "转发抽奖": [],
-        "充电抽奖": [],
-        "预约抽奖": [],
-        "互动抽奖": [],
-    }
+    """解析 opus 信息，按分类提取奖品链接（兼容新旧结构）"""
+    categories = {name: [] for name in CATEGORY_NAMES}
     current_cat = None
 
-    modules = opus_info.get("item", {}).get("modules", [])
-    for mod in modules:
-        if mod.get("module_type") != "MODULE_TYPE_CONTENT":
-            continue
-
-        content = mod.get("module_content", {})
-        paragraphs = content.get("paragraphs", [])
-
-        for para in paragraphs:
-            para_type = para.get("para_type")
-            text_nodes = (para.get("text") or {}).get("nodes", [])
-
-            para_text = "".join(
-                node.get("word", {}).get("words", "")
-                for node in text_nodes
-                if node.get("type") == "TEXT_NODE_TYPE_WORD"
-            )
-
-            found_cat = None
-            for cat in categories:
-                if para_text.strip() == cat:
-                    found_cat = cat
-                    break
-
-            if found_cat:
-                current_cat = found_cat
+    for block in iter_content_blocks(opus_info):
+        if block["heading_eligible"]:
+            matched = _match_category(block["text"])
+            if matched:
+                current_cat = matched
                 continue
 
-            if para_type == 5 and current_cat:
-                items = (para.get("list") or {}).get("items", [])
-                for item in items:
-                    for node in item.get("nodes", []):
-                        if node.get("type") == "TEXT_NODE_TYPE_RICH":
-                            rich = node.get("rich", {})
-                            name = rich.get("text", "")
-                            url = rich.get("jump_url", "")
-                            categories[current_cat].append({"name": name, "url": url})
+        if current_cat is None:
+            continue
+
+        for link in block["links"]:
+            if link["url"]:
+                categories[current_cat].append({
+                    "name": link["name"],
+                    "url": link["url"],
+                })
 
     return categories
 
@@ -78,52 +80,33 @@ def save_classified_prizes(categories: dict):
 
 
 def get_opus_id(opus_info: dict) -> str:
-    """从 opus info 中获取动态 ID"""
-    item = opus_info.get("item", {})
+    """从 opus 或动态流条目中获取动态 ID"""
+    if not isinstance(opus_info, dict):
+        return ""
+    item = opus_info.get("item")
+    item = item if isinstance(item, dict) else opus_info
+    basic = item.get("basic")
+    basic = basic if isinstance(basic, dict) else {}
+    top_basic = opus_info.get("basic")
+    top_basic = top_basic if isinstance(top_basic, dict) else {}
     return str(
         item.get("id_str")
-        or item.get("basic", {}).get("dynamic_id_str")
+        or item.get("id")
+        or basic.get("dynamic_id_str")
+        or opus_info.get("id_str")
+        or top_basic.get("dynamic_id_str")
         or ""
     )
 
 
-def extract_opus_content(opus_info: dict) -> str:
-    """从 opus info 中提取文字内容"""
-    texts = []
-    modules = opus_info.get("item", {}).get("modules", [])
-    for mod in modules:
-        if mod.get("module_type") == "MODULE_TYPE_CONTENT":
-            content = mod.get("module_content", {})
-            paragraphs = content.get("paragraphs", [])
-            for para in paragraphs:
-                text_nodes = (para.get("text") or {}).get("nodes", [])
-                for node in text_nodes:
-                    if node.get("type") == "TEXT_NODE_TYPE_WORD":
-                        words = node.get("word", {}).get("words", "")
-                        texts.append(words)
-    return "".join(texts)
-
-
 def extract_author_uid(opus_info: dict) -> int:
     """从 opus info 中提取作者 UID"""
-    modules = opus_info.get("item", {}).get("modules", {})
+    return _extract_author_uid(opus_info)
 
-    # modules 是 dict 格式（新 API）
-    if isinstance(modules, dict):
-        author = modules.get("module_author", {})
-        mid = author.get("mid", 0)
-        if mid:
-            return mid
-        return author.get("user", {}).get("mid", 0)
 
-    # modules 是 list 格式（旧 API）
-    if isinstance(modules, list):
-        for mod in modules:
-            if mod.get("module_type") == "MODULE_TYPE_AUTHOR":
-                author = mod.get("module_author", {})
-                return author.get("mid", 0) or author.get("user", {}).get("mid", 0)
-
-    return 0
+def extract_opus_content(opus_info: dict) -> str:
+    """从 opus info 中提取文字内容"""
+    return extract_text(opus_info)
 
 
 def classify_dynamics(dynamics: list) -> dict:
@@ -139,14 +122,6 @@ def classify_dynamics(dynamics: list) -> dict:
         "interact": [],
     }
 
-    # 分类名到 key 的映射
-    cat_map = {
-        "转发抽奖": "forward",
-        "充电抽奖": "charge",
-        "预约抽奖": "subscribe",
-        "互动抽奖": "interact",
-    }
-
     for opus_info in dynamics:
         # 提取作者 UID
         author_uid = extract_author_uid(opus_info)
@@ -154,7 +129,7 @@ def classify_dynamics(dynamics: list) -> dict:
         categories = parse_classified_prizes(opus_info)
         for cat_name, items in categories.items():
             if items:
-                cat_key = cat_map.get(cat_name)
+                cat_key = CATEGORY_TO_KIND.get(cat_name)
                 if cat_key:
                     # 为每个项目添加作者 UID
                     for item in items:

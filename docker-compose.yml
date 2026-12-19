@@ -1,0 +1,13 @@
+services:
+  lottery:
+    build: .
+    container_name: bilibili-lottery
+    restart: unless-stopped
+    init: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: Asia/Shanghai
+      BILI_LOTTERY_DATA_DIR: /app/data
+      BILI_DISABLE_JOBS: ${BILI_DISABLE_JOBS:-}
+    volumes:
+      - ./data:/app/data

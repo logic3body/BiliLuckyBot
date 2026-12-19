@@ -4,6 +4,7 @@ from bilibili_lottery.parser import (
     extract_dynamic_id,
     extract_opus_links,
     parse_forward_requirements,
+    parse_opus_page_links,
 )
 
 
@@ -114,12 +115,64 @@ class ExtractOpusLinksTests(unittest.TestCase):
         self.assertEqual(links, [{"name": "抽奖", "url": "https://t.bilibili.com/333"}])
 
 
+class ParseOpusPageLinksTests(unittest.TestCase):
+    def test_extracts_content_links_only_and_dedupes(self):
+        html = """
+        <html><body>
+          <div class="sidebar">
+            <a href="https://t.bilibili.com/999">推荐链接</a>
+          </div>
+          <div class="opus-module-content">
+            <a href="https://t.bilibili.com/111?tab=2">抽奖一</a>
+            <a href="https://www.bilibili.com/opus/111?spm=1">重复链接</a>
+            <a href="https://www.bilibili.com/opus/222">抽奖二&#8203;</a>
+            <a href="https://www.bilibili.com/video/BV123">视频</a>
+          </div>
+        </body></html>
+        """
+        self.assertEqual(
+            parse_opus_page_links(html),
+            [
+                {"name": "抽奖一", "url": "https://t.bilibili.com/111"},
+                {"name": "抽奖二", "url": "https://www.bilibili.com/opus/222"},
+            ],
+        )
+
+    def test_missing_content_returns_empty(self):
+        self.assertEqual(parse_opus_page_links("<html></html>"), [])
+
+
 class ParseForwardRequirementsTests(unittest.TestCase):
     def test_all_operations(self):
         result = parse_forward_requirements("关注UP主并转发，评论+点赞即可参与")
         self.assertEqual(
             result,
             {"follow": True, "repost": True, "comment": True, "like": True},
+        )
+
+    def test_short_format_repost_comment(self):
+        result = parse_forward_requirements(
+            "【转 + 评】抽送门票！评论区聊聊"
+        )
+        self.assertEqual(
+            result,
+            {"follow": False, "repost": True, "comment": True, "like": False},
+        )
+
+    def test_short_format_follow_repost(self):
+        result = parse_forward_requirements(
+            "互动抽奖【关+转】随机抽送300元JD卡。评论区晒图"
+        )
+        self.assertEqual(
+            result,
+            {"follow": True, "repost": True, "comment": False, "like": False},
+        )
+
+    def test_comment_section_is_not_comment_requirement(self):
+        result = parse_forward_requirements("转发抽奖，评论区抽一位")
+        self.assertEqual(
+            result,
+            {"follow": False, "repost": True, "comment": False, "like": False},
         )
 
     def test_repost_only(self):
@@ -140,6 +193,16 @@ class ParseForwardRequirementsTests(unittest.TestCase):
         self.assertEqual(
             parse_forward_requirements(""),
             {"follow": False, "repost": False, "comment": False, "like": False},
+        )
+
+    def test_require_match_raises_when_nothing_recognized(self):
+        with self.assertRaisesRegex(ValueError, "未解析到任何参与要求"):
+            parse_forward_requirements("这是一条普通动态", require_match=True)
+
+    def test_require_match_allows_recognized_action(self):
+        self.assertEqual(
+            parse_forward_requirements("转发即可", require_match=True),
+            {"follow": False, "repost": True, "comment": False, "like": False},
         )
 
 

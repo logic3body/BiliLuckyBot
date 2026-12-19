@@ -4,6 +4,9 @@ __pycache__/
 .venv/
 venv/
 
+# Deployment data directory (config, credentials, state)
+data/
+
 # Config (contains credentials)
 config.py
 

@@ -12,6 +12,7 @@ from bilibili_lottery.sources import (
     fetch_up_dynamics,
     get_dynamic_author_uid,
     get_dynamic_content,
+    get_dynamic_detail,
 )
 
 
@@ -299,12 +300,33 @@ class DynamicDetailExtractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(author_uid, 789)
         self.assertEqual(client.calls, [("detail", "555"), ("detail", "555")])
 
+    async def test_detail_single_request_returns_content_and_author(self):
+        info = {
+            "modules": {
+                "module_author": {"mid": 789},
+                "module_dynamic": {
+                    "desc": {
+                        "rich_text_nodes": [{"text": "关注并转发"}]
+                    }
+                },
+            }
+        }
+        client = FakeClient(details={"555": info})
+
+        content, author_uid = await get_dynamic_detail("555", client)
+
+        self.assertEqual(content, "关注并转发")
+        self.assertEqual(author_uid, 789)
+        self.assertEqual(client.calls, [("detail", "555")])
+
     async def test_detail_wrapper_raises_on_bad_type(self):
         client = FakeClient(details={"555": ["unexpected"]})
         with self.assertRaises(ValueError):
             await get_dynamic_content("555", client)
         with self.assertRaises(ValueError):
             await get_dynamic_author_uid("555", client)
+        with self.assertRaises(ValueError):
+            await get_dynamic_detail("555", client)
 
 
 class FetchFollowLotteriesTests(unittest.IsolatedAsyncioTestCase):

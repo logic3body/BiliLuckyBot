@@ -2,10 +2,22 @@
 
 import asyncio
 import random
+import re
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from .bili_client import BiliClient
+from .classifier import classify_dynamics, get_opus_id
+from .normalize import (
+    extract_author_uid,
+    extract_links,
+    extract_text,
+    get_modules,
+    get_publish_timestamp as _get_publish_timestamp,
+)
+from .parser import extract_dynamic_id, extract_opus_links
 from .utils import load_crawled_ids, save_crawled_ids
 
 LOTTERY_DETECT_KEYWORDS = [
@@ -18,66 +30,29 @@ LOTTERY_DETECT_KEYWORDS = [
 
 def get_publish_timestamp(opus_info: dict) -> int:
     """从 opus_info 中提取动态的发布时间戳"""
-    modules = opus_info.get("item", {}).get("modules", {})
-
-    if isinstance(modules, dict):
-        return int(modules.get("module_author", {}).get("pub_ts", 0))
-
-    if isinstance(modules, list):
-        for mod in modules:
-            if mod.get("module_type") == "MODULE_TYPE_AUTHOR":
-                return int(mod.get("module_author", {}).get("pub_ts", 0))
-
-    return 0
+    return _get_publish_timestamp(opus_info)
 
 
 def extract_text_from_feed_item(item: dict) -> str:
-    """从 get_dynamic_page_info 返回的 item dict 中提取文字内容
-
-    文字可能在两个位置：
-    1. desc.rich_text_nodes（纯文字动态）
-    2. major.opus.summary.text（opus 格式动态）
-    """
-    modules = item.get("modules")
-    if not isinstance(modules, dict):
-        return ""
-    dyn_mod = modules.get("module_dynamic")
-    if not isinstance(dyn_mod, dict):
-        return ""
-
-    texts = []
-
-    desc = dyn_mod.get("desc")
-    if isinstance(desc, dict):
-        nodes = desc.get("rich_text_nodes", [])
-        for node in nodes:
-            if isinstance(node, dict):
-                t = node.get("text", "")
-                if t:
-                    texts.append(t)
-
-    major = dyn_mod.get("major")
-    if isinstance(major, dict) and major.get("type") == "MAJOR_TYPE_OPUS":
-        opus = major.get("opus")
-        if isinstance(opus, dict):
-            summary = opus.get("summary")
-            if isinstance(summary, dict):
-                t = summary.get("text", "")
-                if t:
-                    texts.append(t)
-
-    return "".join(texts)
+    """从动态卡片中提取文字内容，兼容新旧结构"""
+    return extract_text(item)
 
 
 def extract_author_from_feed_item(item: dict) -> tuple:
     """从 item dict 提取作者信息，返回 (name, mid)"""
-    modules = item.get("modules")
-    if not isinstance(modules, dict):
-        return ("", 0)
-    author = modules.get("module_author")
-    if not isinstance(author, dict):
-        return ("", 0)
-    return (author.get("name", ""), author.get("mid", 0))
+    modules = get_modules(item)
+    if isinstance(modules, dict):
+        author = modules.get("module_author")
+        if isinstance(author, dict):
+            return (author.get("name", ""), extract_author_uid(item))
+    elif isinstance(modules, list):
+        for mod in modules:
+            if not isinstance(mod, dict):
+                continue
+            author = mod.get("module_author")
+            if isinstance(author, dict):
+                return (author.get("name", ""), extract_author_uid(item))
+    return ("", 0)
 
 
 def is_lottery_text(text: str) -> bool:
@@ -92,81 +67,12 @@ def is_lottery_text(text: str) -> bool:
 
 def extract_dynamic_content(info: dict) -> str:
     """从单条动态详情中提取文字内容"""
-    if not isinstance(info, dict):
-        return ""
-
-    if "item" in info:
-        modules = info.get("item", {}).get("modules", {})
-    else:
-        modules = info.get("modules", {})
-
-    texts = []
-
-    if isinstance(modules, dict):
-        mod_dyn = modules.get("module_dynamic", {}) or {}
-        desc = mod_dyn.get("desc")
-        if isinstance(desc, dict):
-            for node in desc.get("rich_text_nodes", []):
-                if isinstance(node, dict):
-                    texts.append(node.get("text", ""))
-        major = mod_dyn.get("major")
-        if isinstance(major, dict):
-            opus = major.get("opus")
-            if isinstance(opus, dict):
-                summary = opus.get("summary") or {}
-                text = summary.get("text", "")
-                if text:
-                    texts.append(text)
-        return "".join(texts)
-
-    if isinstance(modules, list):
-        for mod in modules:
-            if not isinstance(mod, dict):
-                continue
-            if mod.get("module_type") != "MODULE_TYPE_CONTENT":
-                continue
-            content = mod.get("module_content", {}) or {}
-            for para in content.get("paragraphs", []):
-                text_nodes = (para.get("text") or {}).get("nodes", [])
-                for node in text_nodes:
-                    if node.get("type") == "TEXT_NODE_TYPE_WORD":
-                        texts.append(node.get("word", {}).get("words", ""))
-        return "".join(texts)
-
-    return ""
+    return extract_text(info)
 
 
 def extract_author_uid_from_dynamic_info(info: dict) -> int:
     """从单条动态详情中提取作者 UID"""
-    if not isinstance(info, dict):
-        return 0
-
-    if "item" in info:
-        modules = info.get("item", {}).get("modules", {})
-    else:
-        modules = info.get("modules", {})
-
-    if isinstance(modules, dict):
-        author = modules.get("module_author") or {}
-        if not isinstance(author, dict):
-            return 0
-        mid = author.get("mid", 0)
-        if mid:
-            return mid
-        user_info = author.get("user") or {}
-        return user_info.get("mid", 0)
-
-    if isinstance(modules, list):
-        for mod in modules:
-            if not isinstance(mod, dict):
-                continue
-            author = mod.get("module_author")
-            if isinstance(author, dict):
-                return author.get("mid", 0) or (
-                    (author.get("user") or {}).get("mid", 0)
-                )
-
-    return 0
+    return extract_author_uid(info)
 
 
 async def fetch_up_dynamics(
@@ -252,6 +158,20 @@ async def get_dynamic_author_uid(dynamic_id: str, client: BiliClient) -> int:
     return extract_author_uid_from_dynamic_info(info)
 
 
+async def get_dynamic_detail(
+    dynamic_id: str,
+    client: BiliClient,
+) -> tuple[str, int]:
+    """一次详情请求同时获取动态正文和作者 UID"""
+    info = await client.get_dynamic_info(dynamic_id)
+    if not isinstance(info, dict):
+        raise ValueError(f"Unexpected info type: {type(info)}")
+    return (
+        extract_dynamic_content(info),
+        extract_author_uid_from_dynamic_info(info),
+    )
+
+
 async def fetch_follow_lotteries(
     client: BiliClient,
     limit: int = 200,
@@ -326,6 +246,356 @@ async def fetch_follow_lotteries(
     if candidates:
         print(f"  筛选出 {len(candidates)} 条抽奖动态")
     return candidates
+
+
+def _to_int(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _feed_item_id(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    dyn_id = item.get("id_str") or item.get("id")
+    if dyn_id:
+        return str(dyn_id)
+    return get_opus_id(item)
+
+
+async def _fetch_target_feed_pages(
+    client: BiliClient,
+    uid: int,
+    limit: int,
+    max_age_hours: int,
+    cursor: str | None,
+    skip_ids: set | None = None,
+) -> tuple[list, str | None]:
+    now = time.time()
+    cutoff = now - max_age_hours * 3600
+    raw_dynamics = []
+    seen_ids = set()
+    offset = None
+    total_checked = 0
+    max_seen_id = cursor or ""
+    max_seen_num = _to_int(cursor)
+
+    while total_checked < limit:
+        result = await client.get_user_feed_page(uid, offset=offset)
+        if not isinstance(result, dict):
+            break
+
+        items = result.get("items") or []
+        if not items:
+            break
+
+        reached_cursor = False
+        page_has_fresh = False
+        for item in items:
+            if total_checked >= limit:
+                break
+            total_checked += 1
+
+            dyn_id = _feed_item_id(item)
+            if not dyn_id:
+                continue
+
+            dyn_num = _to_int(dyn_id)
+            if dyn_num > max_seen_num:
+                max_seen_num = dyn_num
+                max_seen_id = dyn_id
+
+            if cursor and dyn_id == cursor:
+                reached_cursor = True
+                break
+
+            pub_ts = get_publish_timestamp(item)
+            if not pub_ts or pub_ts >= cutoff:
+                page_has_fresh = True
+
+            if skip_ids and dyn_id in skip_ids:
+                continue
+
+            if dyn_id in seen_ids:
+                continue
+            seen_ids.add(dyn_id)
+
+            if pub_ts and pub_ts < cutoff:
+                continue
+
+            raw_dynamics.append(item)
+
+        if reached_cursor:
+            break
+        if total_checked >= limit:
+            break
+        if not result.get("has_more"):
+            break
+        if items and not page_has_fresh:
+            break
+        new_offset = result.get("offset")
+        if new_offset is None or new_offset == offset:
+            break
+        offset = new_offset
+        await asyncio.sleep(random.uniform(1.0, 2.0))
+
+    next_cursor = max_seen_id or cursor
+    return raw_dynamics, next_cursor
+
+
+_DYNAMIC_URL_RE = re.compile(r"(t\.bilibili\.com/|bilibili\.com/opus/)")
+_ARTICLE_TYPES = {"DYNAMIC_TYPE_ARTICLE"}
+_AGGREGATOR_LINK_MARKERS = (
+    "抽奖合集",
+    "开奖部分",
+    "充电专栏",
+    "临期/速看",
+    "今日全部",
+    "史上最全抽奖",
+)
+
+
+def _extract_lottery_dyn_id(url: str) -> str:
+    if not isinstance(url, str) or not _DYNAMIC_URL_RE.search(url):
+        return ""
+    return extract_dynamic_id(url)
+
+
+def _is_article_dynamic(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
+    if str(info.get("type") or "") in _ARTICLE_TYPES:
+        return True
+    item = info.get("item")
+    if isinstance(item, dict):
+        return str(item.get("type") or "") in _ARTICLE_TYPES
+    return False
+
+
+def _merge_content_links(*groups) -> list:
+    """合并多组链接并过滤聚合号内部跳转链接"""
+    merged = []
+    seen_urls = set()
+    for group in groups:
+        for item in group or []:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            if not url:
+                continue
+            if url.startswith("//"):
+                url = "https:" + url
+            url = url.split("?")[0]
+            name = str(item.get("name") or "").replace("\u200b", "").strip()
+            if any(marker in name for marker in _AGGREGATOR_LINK_MARKERS):
+                continue
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            merged.append({"name": name, "url": url})
+    return merged
+
+
+@dataclass(frozen=True)
+class LotteryCandidate:
+    """所有抽奖来源统一输出的候选动态"""
+
+    dyn_id: str
+    kind: str
+    author_uid: int = 0
+    author_name: str = ""
+    content: str = ""
+    url: str = ""
+    name: str = ""
+    origin_dyn_id: str = ""
+
+
+@dataclass
+class SourceFetchResult:
+    """来源抓取结果，raw_dynamics 用于兼容保存和旧命令"""
+
+    candidates: list[LotteryCandidate] = field(default_factory=list)
+    raw_dynamics: list[dict] = field(default_factory=list)
+    next_cursor: str | None = None
+
+
+class LotterySource(Protocol):
+    """抽奖来源适配器接口"""
+
+    name: str
+
+    async def fetch(
+        self,
+        client: BiliClient,
+        *,
+        limit: int = 20,
+        process_limit: int | None = None,
+        skip_ids: set | None = None,
+        exclude_uids: set | None = None,
+        cursor: str | None = None,
+    ) -> SourceFetchResult:
+        ...
+
+
+class TargetAccountSource:
+    """目标 UP 主/汇总号来源，兼容分类汇总与平铺链接两种模式"""
+
+    name = "target_account"
+
+    def __init__(
+        self,
+        uid: int,
+        flat: bool = False,
+        max_age_hours: int = 168,
+    ):
+        self.uid = uid
+        self.flat = flat
+        self.max_age_hours = max_age_hours
+
+    async def fetch(
+        self,
+        client: BiliClient,
+        *,
+        limit: int = 20,
+        process_limit: int | None = None,
+        skip_ids: set | None = None,
+        exclude_uids: set | None = None,
+        cursor: str | None = None,
+    ) -> SourceFetchResult:
+        raw_dynamics, next_cursor = await _fetch_target_feed_pages(
+            client,
+            self.uid,
+            limit=limit,
+            max_age_hours=self.max_age_hours,
+            cursor=cursor,
+            skip_ids=skip_ids,
+        )
+        selected = (
+            raw_dynamics[:process_limit]
+            if process_limit is not None and not self.flat
+            else raw_dynamics
+        )
+
+        candidates = []
+        seen = set()
+        recognized_dyn_ids = set()
+        all_link_ids = set()
+        processed_sources = 0
+
+        for opus_info in selected:
+            origin_id = _feed_item_id(opus_info)
+            for link in extract_links(opus_info):
+                link_id = _extract_lottery_dyn_id(link["url"])
+                if link_id:
+                    all_link_ids.add(link_id)
+
+            entries: list[tuple[str, dict]] = []
+            if self.flat:
+                links = extract_opus_links(opus_info)
+                if _is_article_dynamic(opus_info) and origin_id:
+                    try:
+                        page_links = await client.get_opus_page_links(origin_id)
+                        links = _merge_content_links(page_links, links)
+                        await asyncio.sleep(random.uniform(1.0, 2.0))
+                    except Exception as e:
+                        print(
+                            f"获取图文正文链接失败 UID {self.uid} "
+                            f"动态 {origin_id}: {e}"
+                        )
+                else:
+                    links = _merge_content_links(links)
+                for item in links:
+                    entries.append(("forward", item))
+            else:
+                classified = classify_dynamics([opus_info])
+                for kind in ("forward", "charge", "subscribe", "interact"):
+                    for item in classified[kind]:
+                        entries.append((kind, item))
+
+            for kind, item in entries:
+                url = item.get("url", "")
+                dyn_id = _extract_lottery_dyn_id(url)
+                if not dyn_id:
+                    continue
+
+                recognized_dyn_ids.add(dyn_id)
+                if skip_ids and dyn_id in skip_ids:
+                    continue
+
+                key = (kind, dyn_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+
+                candidates.append(LotteryCandidate(
+                    dyn_id=dyn_id,
+                    kind=kind,
+                    author_uid=item.get("author_uid", 0) or 0,
+                    name=item.get("name", "") or "",
+                    url=url,
+                    origin_dyn_id=origin_id,
+                ))
+
+            if self.flat and entries:
+                processed_sources += 1
+                if (
+                    process_limit is not None
+                    and processed_sources >= process_limit
+                ):
+                    break
+
+        unclassified = all_link_ids - recognized_dyn_ids
+        if unclassified:
+            sample = ", ".join(sorted(unclassified)[:3])
+            print(
+                f"警告: UID {self.uid} 有 {len(unclassified)} 个动态链接"
+                f"未匹配到抽奖分类，账号格式或分类标题可能已变化: {sample}"
+            )
+
+        return SourceFetchResult(
+            candidates=candidates,
+            raw_dynamics=raw_dynamics,
+            next_cursor=next_cursor,
+        )
+
+
+class FollowFeedSource:
+    """关注动态流来源"""
+
+    name = "follow_feed"
+
+    async def fetch(
+        self,
+        client: BiliClient,
+        *,
+        limit: int = 200,
+        process_limit: int | None = None,
+        skip_ids: set | None = None,
+        exclude_uids: set | None = None,
+        cursor: str | None = None,
+    ) -> SourceFetchResult:
+        raw_candidates = await fetch_follow_lotteries(
+            client,
+            limit=limit,
+            skip_ids=skip_ids,
+            exclude_uids=exclude_uids,
+        )
+        candidates = [
+            LotteryCandidate(
+                dyn_id=c["dyn_id"],
+                kind="forward",
+                author_uid=c["author_uid"],
+                author_name=c["author_name"],
+                content=c["content"],
+                url=f"https://t.bilibili.com/{c['dyn_id']}",
+                origin_dyn_id=c["dyn_id"],
+            )
+            for c in raw_candidates
+        ]
+        if process_limit is not None:
+            candidates = candidates[:process_limit]
+        return SourceFetchResult(candidates=candidates)
 
 
 async def fetch_own_dynamics(

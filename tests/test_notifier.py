@@ -78,7 +78,7 @@ class NotifierTests(unittest.IsolatedAsyncioTestCase):
         config = SimpleNamespace(SERVERCHAN_SCKEY="test-key")
         with (
             patch(
-                "fetch.importlib.import_module", return_value=config
+                "fetch.load_config", return_value=config
             ),
             patch(
                 "fetch.ensure_credential",
@@ -102,7 +102,7 @@ class NotifierTests(unittest.IsolatedAsyncioTestCase):
         config = SimpleNamespace(SERVERCHAN_SCKEY="test-key")
         with (
             patch(
-                "fetch.importlib.import_module", return_value=config
+                "fetch.load_config", return_value=config
             ),
             patch(
                 "fetch.ensure_credential",
@@ -125,7 +125,7 @@ class NotifierTests(unittest.IsolatedAsyncioTestCase):
         config = SimpleNamespace(SERVERCHAN_SCKEY="")
         with (
             patch(
-                "fetch.importlib.import_module", return_value=config
+                "fetch.load_config", return_value=config
             ),
             patch(
                 "fetch.ensure_credential",

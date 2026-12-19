@@ -45,3 +45,12 @@ FOLLOW_SCAN_LIMIT = 500
 # "平铺转发"账号列表：这些账号的动态没有分类标题（转发抽奖/互动抽奖），
 # 而是直接在内容中嵌入其他 UP 主的抽奖链接，全部当作转发抽奖处理
 FLAT_FORWARD_UIDS = [100680137]
+
+# 自动发现聚合账号：按关键词搜索用户并扫描关注流
+DISCOVERY_KEYWORDS = ["抽奖汇总", "互动抽奖", "转发抽奖"]
+# 每次 discover 扫描关注流的条数上限
+DISCOVERY_FOLLOW_LIMIT = 200
+# 单条动态至少包含多少个不同抽奖链接才视为聚合帖
+DISCOVERY_MIN_LINKS = 2
+# 每个关键词搜索的页数
+DISCOVERY_SEARCH_PAGES = 1

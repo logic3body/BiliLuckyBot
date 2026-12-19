@@ -25,6 +25,46 @@ CREATE TABLE IF NOT EXISTS participations (
 )
 """
 
+CURSOR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS source_cursors (
+    source_key TEXT PRIMARY KEY,
+    cursor TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
+DISCOVERED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS discovered_sources (
+    uid TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    flat INTEGER NOT NULL DEFAULT 0,
+    sample_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'candidate',
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+)
+"""
+
+DISCOVERED_EVENTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS discovered_source_events (
+    uid TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (uid, event_id)
+)
+"""
+
+DISCOVERED_STATUS_CANDIDATE = "candidate"
+DISCOVERED_STATUS_ENABLED = "enabled"
+DISCOVERED_STATUS_IGNORED = "ignored"
+DISCOVERED_STATUSES = {
+    DISCOVERED_STATUS_CANDIDATE,
+    DISCOVERED_STATUS_ENABLED,
+    DISCOVERED_STATUS_IGNORED,
+}
+
 
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
@@ -46,6 +86,9 @@ class StateStore:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute(SCHEMA)
+        self._conn.execute(CURSOR_SCHEMA)
+        self._conn.execute(DISCOVERED_SCHEMA)
+        self._conn.execute(DISCOVERED_EVENTS_SCHEMA)
         self._conn.commit()
 
     def close(self):
@@ -196,6 +239,164 @@ class StateStore:
             ),
         )
         self._conn.commit()
+
+    def get_cursor(self, source_key: str) -> str | None:
+        """获取指定来源上次成功抓取的最新动态 ID 水位"""
+        row = self._conn.execute(
+            "SELECT cursor FROM source_cursors WHERE source_key = ?",
+            (str(source_key),),
+        ).fetchone()
+        return row["cursor"] if row else None
+
+    def set_cursor(self, source_key: str, cursor: str):
+        """保存指定来源的最新动态 ID 水位"""
+        now = _now()
+        self._conn.execute(
+            """
+            INSERT INTO source_cursors (source_key, cursor, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(source_key) DO UPDATE SET
+                cursor = excluded.cursor,
+                updated_at = excluded.updated_at
+            """,
+            (str(source_key), str(cursor), now),
+        )
+        self._conn.commit()
+
+    def record_discovered_source(
+        self,
+        uid,
+        name: str = "",
+        source: str = "",
+        event_id: str = "",
+        sample_url: str = "",
+        flat: bool | None = None,
+    ) -> bool:
+        """记录一次候选来源命中，同一事件幂等，返回是否新增命中"""
+        uid = str(uid)
+        if not uid:
+            return False
+        now = _now()
+        if event_id:
+            cursor = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO discovered_source_events
+                    (uid, event_id, created_at)
+                VALUES (?, ?, ?)
+                """,
+                (uid, str(event_id), now),
+            )
+            if cursor.rowcount == 0:
+                return False
+
+        row = self._conn.execute(
+            "SELECT flat FROM discovered_sources WHERE uid = ?",
+            (uid,),
+        ).fetchone()
+        if row is None:
+            self._conn.execute(
+                """
+                INSERT INTO discovered_sources
+                    (uid, name, source, hit_count, flat, sample_url,
+                     status, first_seen, last_seen)
+                VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    name,
+                    source,
+                    1 if flat else 0,
+                    sample_url,
+                    DISCOVERED_STATUS_CANDIDATE,
+                    now,
+                    now,
+                ),
+            )
+        else:
+            flat_value = row["flat"] if flat is None else int(bool(flat))
+            self._conn.execute(
+                """
+                UPDATE discovered_sources SET
+                    name = CASE WHEN ? != '' THEN ? ELSE name END,
+                    source = CASE WHEN ? != '' THEN ? ELSE source END,
+                    hit_count = hit_count + 1,
+                    flat = ?,
+                    sample_url = CASE
+                        WHEN sample_url = '' AND ? != '' THEN ?
+                        ELSE sample_url
+                    END,
+                    last_seen = ?
+                WHERE uid = ?
+                """,
+                (
+                    name,
+                    name,
+                    source,
+                    source,
+                    flat_value,
+                    sample_url,
+                    sample_url,
+                    now,
+                    uid,
+                ),
+            )
+        self._conn.commit()
+        return True
+
+    def list_discovered_sources(
+        self,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict]:
+        """列出候选来源，按命中次数和最近发现时间排序"""
+        sql = "SELECT * FROM discovered_sources"
+        params: list = []
+        if status:
+            sql += " WHERE status = ?"
+            params.append(status)
+        sql += " ORDER BY hit_count DESC, last_seen DESC LIMIT ?"
+        params.append(int(limit))
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_discovered_source_status(
+        self,
+        uid,
+        status: str,
+        flat: bool | None = None,
+    ) -> bool:
+        """更新候选来源状态，返回是否找到该来源"""
+        if status not in DISCOVERED_STATUSES:
+            raise ValueError(f"未知来源状态: {status}")
+        sql = "UPDATE discovered_sources SET status = ?"
+        params: list = [status]
+        if flat is not None:
+            sql += ", flat = ?"
+            params.append(int(bool(flat)))
+        sql += " WHERE uid = ?"
+        params.append(str(uid))
+        cursor = self._conn.execute(sql, params)
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def enabled_discovered_sources(self) -> list[tuple[int, bool]]:
+        """返回已启用的自动发现来源 (uid, flat)"""
+        rows = self._conn.execute(
+            """
+            SELECT uid, flat FROM discovered_sources
+            WHERE status = ?
+            ORDER BY uid
+            """,
+            (DISCOVERED_STATUS_ENABLED,),
+        ).fetchall()
+        result = []
+        for row in rows:
+            try:
+                uid = int(row["uid"])
+            except (TypeError, ValueError):
+                continue
+            result.append((uid, bool(row["flat"])))
+        return result
 
     def import_legacy(self, path: pathlib.Path = PARTICIPATED_FILE) -> int:
         """把旧版 participated.json 导入为已参与记录，返回导入条数

@@ -77,6 +77,67 @@ class StateStoreTests(unittest.TestCase):
         self.assertFalse(self.store.should_process("222"))
         self.assertEqual(self.store.get("111")["action"], "legacy")
 
+    def test_source_cursor_persists_across_connections(self):
+        self.assertIsNone(self.store.get_cursor("target:123"))
+        self.store.set_cursor("target:123", "456")
+        self.assertEqual(self.store.get_cursor("target:123"), "456")
+
+        self.store.close()
+        reopened = StateStore(self.db_path)
+        try:
+            self.assertEqual(reopened.get_cursor("target:123"), "456")
+            reopened.set_cursor("target:123", "789")
+            self.assertEqual(reopened.get_cursor("target:123"), "789")
+        finally:
+            reopened.close()
+        self.store = StateStore(self.db_path)
+
+    def test_discovered_source_events_and_status(self):
+        self.assertTrue(
+            self.store.record_discovered_source(
+                500,
+                name="汇总号",
+                source="follow",
+                event_id="dyn1",
+                sample_url="https://t.bilibili.com/1",
+                flat=True,
+            )
+        )
+        self.assertFalse(
+            self.store.record_discovered_source(
+                500,
+                name="汇总号",
+                source="follow",
+                event_id="dyn1",
+            )
+        )
+        self.assertTrue(
+            self.store.record_discovered_source(
+                500,
+                name="汇总号",
+                source="follow",
+                event_id="dyn2",
+            )
+        )
+        row = self.store.list_discovered_sources()[0]
+        self.assertEqual(row["uid"], "500")
+        self.assertEqual(row["hit_count"], 2)
+        self.assertTrue(row["flat"])
+        self.assertEqual(row["status"], "candidate")
+
+        self.assertTrue(self.store.set_discovered_source_status("500", "enabled"))
+        self.assertEqual(self.store.enabled_discovered_sources(), [(500, True)])
+        self.assertEqual(
+            self.store.list_discovered_sources("candidate"),
+            [],
+        )
+        self.assertTrue(
+            self.store.set_discovered_source_status("500", "ignored", flat=False)
+        )
+        self.assertEqual(self.store.enabled_discovered_sources(), [])
+        with self.assertRaises(ValueError):
+            self.store.set_discovered_source_status("500", "bad")
+
     def test_persistence_across_connections(self):
         self.store.mark_participated("123")
         self.store.close()
