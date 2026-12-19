@@ -30,6 +30,15 @@ from bilibili_lottery.parser import (
     extract_dynamic_id,
     parse_forward_requirements,
 )
+from bilibili_lottery.behavior.service import (
+    behavior_plan,
+    behavior_preview,
+    behavior_random,
+    behavior_run_session,
+    behavior_status,
+    mark_session_missed,
+)
+from bilibili_lottery.behavior.settings import load_settings as load_behavior_settings
 from bilibili_lottery.classifier import classify_dynamics
 from bilibili_lottery.config_loader import load_config
 from bilibili_lottery.discovery import (
@@ -509,51 +518,67 @@ async def cmd_check_cookie():
         print("未配置 SERVERCHAN_SCKEY，跳过推送")
 
 
-async def cmd_random_interact(count: int = 3):
-    """随机互动热门动态（模拟正常用户行为）"""
+async def cmd_random_interact(count: int | None = None):
+    """兼容入口：立即执行一次受每日配额约束的行为会话"""
+    settings = load_behavior_settings()
+    return await behavior_random(settings, count)
+
+
+def _behavior_args() -> list[str]:
+    return sys.argv[2:]
+
+
+def cmd_behavior() -> int:
+    """处理 behavior 子命令"""
+    args = _behavior_args()
+    if not args:
+        print(
+            "用法: python fetch.py behavior "
+            "[plan [--date YYYY-MM-DD]|preview|status|run-session --session-id ID]"
+        )
+        return 1
+    settings = load_behavior_settings()
+    subcommand = args[0]
+    if subcommand == "plan":
+        target_date = None
+        if "--date" in args:
+            index = args.index("--date")
+            if index + 1 < len(args):
+                target_date = args[index + 1]
+        return behavior_plan(settings, target_date)
+    if subcommand == "preview":
+        return asyncio.run(behavior_preview(settings))
+    if subcommand == "status":
+        return behavior_status(settings)
+    if subcommand == "run-session":
+        session_id = None
+        if "--session-id" in args:
+            index = args.index("--session-id")
+            if index + 1 < len(args):
+                try:
+                    session_id = int(args[index + 1])
+                except ValueError:
+                    session_id = None
+        if session_id is None:
+            print("请提供有效的 --session-id")
+            return 1
+        return asyncio.run(behavior_run_session(settings, session_id))
+    print(f"未知 behavior 子命令: {subcommand}")
+    return 1
+
+
+def _behavior_session_id_from_argv(argv) -> int | None:
+    if len(argv) < 5 or argv[1] != "behavior" or argv[2] != "run-session":
+        return None
+    if "--session-id" not in argv:
+        return None
+    index = argv.index("--session-id")
+    if index + 1 >= len(argv):
+        return None
     try:
-        user_config = load_config()
-    except ModuleNotFoundError:
-        print("请先创建 config.py 文件")
-        return
-
-    cred = await ensure_credential()
-    client = BiliClient(cred)
-
-    print(f"正在获取热门动态...")
-    hot_items = await client.get_hot_dynamics()
-
-    if not hot_items:
-        print("未获取到热门动态")
-        return
-
-    # 随机选择指定数量的动态
-    selected = random.sample(hot_items, min(count, len(hot_items)))
-    print(f"将随机转发 {len(selected)} 条热门动态\n")
-
-    for i, item in enumerate(selected, 1):
-        # 提取动态 ID
-        dyn_id = item.get("id_str", "") or item.get("id", "")
-        if not dyn_id:
-            continue
-
-        # 提取作者信息
-        modules = item.get("modules", {})
-        author = modules.get("module_author", {})
-        author_name = author.get("name", "未知")
-
-        print(f"[{i}/{len(selected)}] 动态 {dyn_id} (作者: {author_name})")
-
-        try:
-            result = await random_interact_hot(dyn_id, cred)
-            print(f"  结果: {result}")
-        except Exception as e:
-            print(f"  失败: {e}")
-
-        # 随机间隔，模拟真人
-        await asyncio.sleep(random.uniform(10, 30))
-
-    print(f"\n随机转发完成")
+        return int(argv[index + 1])
+    except ValueError:
+        return None
 
 
 async def cmd_follow():
@@ -816,7 +841,11 @@ def main():
         print("  python fetch.py check-lottery    - 检测是否中奖")
         print("  python fetch.py check-cookie     - 检查 Cookie 是否有效")
         print("  python fetch.py follow          - 参与关注动态流中的抽奖")
-        print("  python fetch.py random [N]       - 随机转发 N 条热门动态（默认 3）")
+        print("  python fetch.py random [N]       - 立即执行一次行为会话（可选浏览上限 N）")
+        print("  python fetch.py behavior plan [--date YYYY-MM-DD] - 生成或查看行为计划")
+        print("  python fetch.py behavior preview - 预览下一次行为会话（不写数据）")
+        print("  python fetch.py behavior status  - 查看行为计划、配额与熔断状态")
+        print("  python fetch.py behavior run-session --session-id ID - 执行指定行为会话")
         print("  python fetch.py clean [--days N] [--confirm] - 清理 N 天前的旧动态（默认 30）")
         print("  python fetch.py discover         - 自动发现潜在聚合账号")
         print("  python fetch.py sources          - 查看候选来源")
@@ -829,9 +858,16 @@ def main():
     mode = sys.argv[1]
     try:
         with run_lock():
-            _dispatch(mode)
+            return _dispatch(mode) or 0
     except AlreadyRunningError as e:
         print(str(e))
+        session_id = _behavior_session_id_from_argv(sys.argv)
+        if session_id is not None:
+            try:
+                mark_session_missed(session_id, "run_lock")
+            except Exception as mark_exc:
+                print(f"标记会话 missed 失败: {mark_exc}")
+        return 1
 
 
 def _dispatch(mode: str):
@@ -854,8 +890,10 @@ def _dispatch(mode: str):
     elif mode == "follow":
         asyncio.run(cmd_follow())
     elif mode == "random":
-        count = int(sys.argv[2]) if len(sys.argv) > 2 else 3
-        asyncio.run(cmd_random_interact(count))
+        count = int(sys.argv[2]) if len(sys.argv) > 2 else None
+        return asyncio.run(cmd_random_interact(count)) or 0
+    elif mode == "behavior":
+        return cmd_behavior()
     elif mode == "discover":
         asyncio.run(cmd_discover())
     elif mode == "sources":
@@ -884,7 +922,9 @@ def _dispatch(mode: str):
         asyncio.run(cmd_clean(days=days, confirm=confirm))
     else:
         print(f"未知模式: {mode}")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

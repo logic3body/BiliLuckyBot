@@ -54,3 +54,37 @@ DISCOVERY_FOLLOW_LIMIT = 200
 DISCOVERY_MIN_LINKS = 2
 # 每个关键词搜索的页数
 DISCOVERY_SEARCH_PAGES = 1
+
+# ─── 账号行为模拟（可选，均有内置默认值） ─────────────────────
+# 设为 False 关闭全部行为模拟会话
+BEHAVIOR_ENABLED = True
+
+# 显式兴趣偏好（会与账号历史、关注、收藏共同构建画像）
+BEHAVIOR_INTEREST_KEYWORDS = []
+BEHAVIOR_INTEREST_TIDS = []
+BEHAVIOR_INTEREST_UPS = []
+
+# 额外排除关键词与 UP 主 UID（默认已排除抽奖/开奖/福利/转发/中奖）
+BEHAVIOR_EXCLUDE_KEYWORDS = []
+BEHAVIOR_EXCLUDE_UPS = []
+
+# 允许执行的动作集合；冷启动时仅浏览与点赞
+BEHAVIOR_ACTIONS = ["like", "coin", "favorite", "comment", "repost", "follow"]
+
+# 下调每日硬上限：view=40, like=12, coin=3, favorite=3, comment=2, repost=1, follow=1
+# 只能低于默认值，高于默认值会被截断；设为 0 可关闭对应动作
+BEHAVIOR_DAILY_LIMITS = {
+    "view": 40,
+    "like": 12,
+    "coin": 3,
+    "favorite": 3,
+    "comment": 2,
+    "repost": 1,
+    "follow": 1,
+}
+
+# 投币后至少保留的硬币数量
+BEHAVIOR_MIN_COIN_RESERVE = 10
+
+# 是否上报视频观看进度
+BEHAVIOR_WATCH_HISTORY = True

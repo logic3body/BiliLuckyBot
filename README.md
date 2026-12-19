@@ -13,7 +13,8 @@
 - Cookie 有效性检查与自动刷新
 - 自动发现潜在抽奖聚合账号
 - 批量清理旧动态
-- 随机互动热门动态（模拟正常用户行为）
+- 账号行为模拟：按兴趣画像自然浏览并低频点赞、投币、收藏、评论、关注、转发
+- 行为预览、dry-run、每日配额、幂等与风控熔断
 - Docker Compose 内置定时调度
 
 ## 快速部署（Docker Compose）
@@ -59,19 +60,32 @@ docker compose exec lottery python login_qrcode.py
 | `check-cookie` | 每天 14:50 | 检查 Cookie，失效时通过 Server 酱推送 |
 | `run` | 每天 10:00 | 爬取目标动态并自动参与抽奖 |
 | `check-lottery` | 每天 09:00、21:00 | 检测中奖通知并推送 |
-| `random-interact` | 每天 09:00、14:00、20:00 | 随机互动 3 条热门动态 |
 | `follow` | 每天 12:00 | 扫描关注流中的抽奖并参与 |
 | `clean` | 每月 1 日 03:00 | 清理 30 天前的旧动态 |
+
+账号行为模拟不再使用固定时间任务，而是每天在 08:00–23:30 内动态安排 2–4 次、每次约 8–20 分钟的会话，并避开固定抽奖任务前后 25 分钟；固定抽奖任务始终优先执行。
 
 推送依赖 `SERVERCHAN_SCKEY`：
 
 - `check-lottery` 检测到新的中奖通知后通过 Server 酱推送，已推送的不会重复推送。
 - `check-cookie` 在 Cookie 失效时通过 Server 酱提醒重新扫码。
 
-如果不需要随机互动、关注流或清理任务，可以在 `deploy.sh` 前设置环境变量：
+如果不需要关注流或清理任务，可以在 `deploy.sh` 前设置环境变量：
 
 ```bash
-BILI_DISABLE_JOBS=random-interact,follow ./deploy.sh
+BILI_DISABLE_JOBS=follow ./deploy.sh
+```
+
+禁用行为模拟可使用 `BILI_DISABLE_JOBS=random-interact` 或 `BILI_DISABLE_JOBS=account-behavior`，也可以在 `data/config.py` 中设置 `BEHAVIOR_ENABLED = False`：
+
+```bash
+BILI_DISABLE_JOBS=account-behavior ./deploy.sh
+```
+
+只生成计划、不执行写操作进行预览：
+
+```bash
+BILI_BEHAVIOR_DRY_RUN=1 docker compose exec lottery python fetch.py behavior preview
 ```
 
 ### 4. 常用命令
@@ -102,6 +116,7 @@ data/
 ├── config.py            # 配置（不要提交到 git）
 ├── credential.json      # 登录凭证（自动刷新）
 ├── state.db             # 参与状态、游标、已发现来源
+├── behavior.db          # 行为计划、画像、内容池、动作幂等与熔断
 ├── dynamics/            # 动态缓存和分类结果
 ├── logs/                # 每日操作日志（保留 7 天）
 └── qrcode.png           # 最近一次登录二维码
@@ -150,6 +165,20 @@ SERVERCHAN_SCKEY = ""
 EXCLUDE_UIDS = []
 ```
 
+### 账号行为模拟配置
+
+所有行为配置均有内置默认值，现有 `config.py` 无需修改即可运行；完整示例见 `config.py.example`：
+
+- `BEHAVIOR_ENABLED`：默认 `True`，设为 `False` 关闭行为模拟。
+- `BEHAVIOR_INTEREST_KEYWORDS` / `BEHAVIOR_INTEREST_TIDS` / `BEHAVIOR_INTEREST_UPS`：显式兴趣关键词、分区与 UP 主。
+- `BEHAVIOR_EXCLUDE_KEYWORDS` / `BEHAVIOR_EXCLUDE_UPS`：额外排除内容与作者。
+- `BEHAVIOR_ACTIONS`：允许动作集合，默认 `like`、`coin`、`favorite`、`comment`、`repost`、`follow`。
+- `BEHAVIOR_DAILY_LIMITS`：下调每日上限，只能低于默认值，`0` 可关闭动作；`coin` 按硬币枚数计。
+- `BEHAVIOR_MIN_COIN_RESERVE`：投币后保留的最低硬币数，默认 `10`。
+- `BEHAVIOR_WATCH_HISTORY`：是否上报观看进度，默认 `True`。
+
+行为引擎每天在活跃时段安排会话，优先根据历史、关注、收藏与显式配置消费内容；画像信号少于 10 时进入冷启动，只浏览与点赞。每日外部 API 调用上限为 120 次、单会话 60 次，写操作单次尝试且通过 `action_log` 幂等去重，不确定结果不会自动重试。遇到登录失效、风控/限流或连续失败会持久化熔断并保守停止。
+
 手动填写凭证时使用 `CREDENTIAL` 字典；推荐始终使用扫码登录生成 `credential.json`，并保留自动刷新令牌。
 
 ## 常用命令（CLI）
@@ -173,7 +202,19 @@ python fetch.py check-cookie
 # 扫描关注流并参与
 python fetch.py follow
 
-# 随机互动 N 条热门动态（默认 3）
+# 生成或查看行为计划（仅本地数据库）
+python fetch.py behavior plan [--date YYYY-MM-DD]
+
+# 预览下一次行为会话（不执行任何写接口）
+python fetch.py behavior preview
+
+# 查看今日计划、剩余配额、最近动作、API 调用与熔断状态
+python fetch.py behavior status
+
+# 执行调度器指定的行为会话
+python fetch.py behavior run-session --session-id <id>
+
+# 立即执行一次行为会话（兼容入口，可选浏览数量上限）
 python fetch.py random [N]
 
 # 清理旧动态（预览）
@@ -217,6 +258,7 @@ python fetch.py sources ignore <uid>
 ## 注意事项
 
 - 凭证信息仅本地和你的服务器使用，不会上传；不要提交 `data/` 或 `config.py`。
-- 建议保持合理的任务间隔，避免频繁写操作触发风控。
+- 行为模拟产生的 `behavior.db`、日志和预览不会输出 Cookie/Token；预览与 `BILI_BEHAVIOR_DRY_RUN=1` 不调用写接口。
+- 建议保持合理的任务间隔，避免频繁写操作触发风控；遇到风控或登录失效请先处理后再恢复运行。
 - Cookie 约 30 天有效；`credential.json` 包含刷新令牌时会自动续期，失效时按推送提醒重新扫码。
 - 首次更换运行环境后，建议先手动执行 `docker compose exec lottery python fetch.py check-cookie` 验证登录状态。

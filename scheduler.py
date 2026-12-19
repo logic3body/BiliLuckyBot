@@ -30,7 +30,6 @@ DEFAULT_JOBS: tuple[ScheduledJob, ...] = (
     ScheduledJob("check-cookie", ("check-cookie",), ((14, 50),)),
     ScheduledJob("run", ("run",), ((10, 0),)),
     ScheduledJob("check-lottery", ("check-lottery",), ((9, 0), (21, 0))),
-    ScheduledJob("random-interact", ("random", "3"), ((9, 0), (14, 0), (20, 0))),
     ScheduledJob("follow", ("follow",), ((12, 0),)),
     ScheduledJob("clean", ("clean", "--days", "30", "--confirm"), ((3, 0),), day_of_month=1),
 )
@@ -79,6 +78,105 @@ def build_jobs(env=None) -> list[ScheduledJob]:
     return [job for job in DEFAULT_JOBS if job.name not in disabled]
 
 
+def _load_behavior_runtime(env=None):
+    """加载行为运行组件，关闭时返回 None"""
+    from bilibili_lottery.behavior.planner import BehaviorPlanner
+    from bilibili_lottery.behavior.repository import BehaviorRepository
+    from bilibili_lottery.behavior.settings import load_settings
+
+    settings = load_settings(env=env)
+    if not settings.enabled:
+        return None
+    repo = BehaviorRepository()
+    planner = BehaviorPlanner(repo, settings)
+    return settings, repo, planner
+
+
+_MISSING = object()
+
+
+def print_behavior_schedule(
+    now: datetime | None = None,
+    env=None,
+    runtime=_MISSING,
+):
+    """打印行为开关状态和下一次计划会话"""
+    loaded_here = runtime is _MISSING
+    if loaded_here:
+        runtime = _load_behavior_runtime(env=env)
+    if runtime is None:
+        print("account-behavior 开关: 已关闭")
+        return
+    _, repo, planner = runtime
+    local_now = now or datetime.now()
+    try:
+        plan_date = local_now.strftime("%Y-%m-%d")
+        planner.ensure_daily_plan(plan_date, local_now)
+        next_session = planner.next_planned_session(local_now)
+        if next_session:
+            print(
+                f"account-behavior 开关: 已启用  下一次会话: "
+                f"{next_session['planned_start']} (#{next_session['id']})"
+            )
+        else:
+            print("account-behavior 开关: 已启用  下一次会话: 无")
+    finally:
+        if loaded_here:
+            repo.close()
+
+
+def execute_behavior_session(session_id: int) -> int:
+    """在子进程中执行指定行为会话"""
+    command = [
+        sys.executable,
+        str(FETCH_SCRIPT),
+        "behavior",
+        "run-session",
+        "--session-id",
+        str(int(session_id)),
+    ]
+    print(
+        f"\n[调度器] {datetime.now():%Y-%m-%d %H:%M:%S} 执行 account-behavior: "
+        f"{' '.join(command)}",
+        flush=True,
+    )
+    started = time.monotonic()
+    try:
+        result = subprocess.run(command, cwd=PROJECT_ROOT)
+        code = result.returncode
+    except Exception as exc:
+        print(f"[调度器] 启动任务 account-behavior 失败: {exc}", flush=True)
+        code = 1
+    elapsed = time.monotonic() - started
+    print(
+        f"[调度器] account-behavior 结束，退出码 {code}，耗时 {elapsed:.1f} 秒",
+        flush=True,
+    )
+    return code
+
+
+def _run_behavior_if_due(repo, now: datetime, executor=None) -> bool:
+    """到期则标记 running 并执行行为会话，收尾不覆盖 missed"""
+    repo.mark_missed_sessions(now, grace_minutes=15)
+    due = repo.next_due_session(now)
+    if due is None:
+        return False
+    session = repo.mark_session_running(due["id"], now)
+    if session is None or session.get("status") != "running":
+        return True
+    code = (executor or execute_behavior_session)(due["id"])
+    status = "completed" if code == 0 else "failed"
+    reason = "completed" if code == 0 else f"exit_{code}"
+    repo.finish_session(
+        due["id"],
+        status,
+        datetime.now(),
+        reason,
+        only_if_running=True,
+    )
+    return True
+
+
 def execute_job(job: ScheduledJob) -> int:
     """执行单个任务并返回子进程退出码"""
     command = [sys.executable, str(FETCH_SCRIPT), *job.args]
@@ -113,11 +211,22 @@ def print_schedule(jobs: list[ScheduledJob], now: datetime | None = None):
         print(f"{job.name:<16} 下次执行: {next_run:%Y-%m-%d %H:%M:%S}  参数: {' '.join(job.args)}")
 
 
-def run_scheduler(jobs: list[ScheduledJob]):
-    """常驻循环，按时间顺序依次执行任务"""
-    if not jobs:
+def run_scheduler(
+    jobs: list[ScheduledJob],
+    *,
+    behavior_runtime=_MISSING,
+    now_fn=None,
+    execute_behavior_fn=None,
+):
+    """常驻循环，固定任务优先，随后按计划执行动态行为会话"""
+    if behavior_runtime is _MISSING:
+        behavior_runtime = _load_behavior_runtime()
+    if not jobs and behavior_runtime is None:
         print("没有启用的定时任务，调度器退出", flush=True)
         return 1
+
+    now_fn = now_fn or datetime.now
+    from bilibili_lottery.behavior.timeutil import date_str, to_local_naive
 
     stop_event = threading.Event()
 
@@ -128,27 +237,70 @@ def run_scheduler(jobs: list[ScheduledJob]):
     signal.signal(signal.SIGTERM, handle_stop)
     signal.signal(signal.SIGINT, handle_stop)
 
+    start_now = now_fn()
     print("[调度器] 已启动，当前任务计划:", flush=True)
-    print_schedule(jobs)
+    if jobs:
+        print_schedule(jobs, start_now)
+    behavior_date = None
+    if behavior_runtime is not None:
+        _, repo, planner = behavior_runtime
+        behavior_now = to_local_naive(start_now)
+        behavior_date = date_str(behavior_now)
+        planner.ensure_daily_plan(behavior_date, behavior_now)
+        repo.mark_stale_running_failed(behavior_now, 30)
+        print_behavior_schedule(now=behavior_now, runtime=behavior_runtime)
+    else:
+        print("account-behavior 开关: 已关闭")
     sys.stdout.flush()
 
-    next_runs = {job.name: next_run_for(job, datetime.now()) for job in jobs}
-    while not stop_event.is_set():
-        now = datetime.now()
-        due = [job for job in jobs if next_runs[job.name] <= now]
-        if due:
-            for job in due:
-                if stop_event.is_set():
-                    break
-                execute_job(job)
-                next_runs[job.name] = next_run_for(job, datetime.now())
-            continue
+    next_runs = {job.name: next_run_for(job, start_now) for job in jobs}
+    try:
+        while not stop_event.is_set():
+            now = now_fn()
+            due = [job for job in jobs if next_runs[job.name] <= now]
+            if due:
+                for job in due:
+                    if stop_event.is_set():
+                        break
+                    execute_job(job)
+                    next_runs[job.name] = next_run_for(job, now_fn())
+                continue
 
-        wait_seconds = min(
-            (next_runs[job.name] - now).total_seconds()
-            for job in jobs
-        )
-        stop_event.wait(min(max(wait_seconds, 0.5), 30.0))
+            behavior_next = None
+            if behavior_runtime is not None:
+                _, repo, planner = behavior_runtime
+                behavior_now = to_local_naive(now)
+                current_date = date_str(behavior_now)
+                if current_date != behavior_date:
+                    behavior_date = current_date
+                    planner.ensure_daily_plan(behavior_date, behavior_now)
+                    repo.mark_stale_running_failed(behavior_now, 30)
+                if _run_behavior_if_due(
+                    repo, behavior_now, executor=execute_behavior_fn
+                ):
+                    continue
+                next_session = repo.next_planned_session(behavior_now)
+                if next_session:
+                    behavior_next = datetime.fromisoformat(
+                        next_session["planned_start"]
+                    )
+
+            waits = [
+                (next_runs[job.name] - now).total_seconds()
+                for job in jobs
+            ]
+            if behavior_next is not None:
+                waits.append((behavior_next - now).total_seconds())
+            if not waits:
+                waits = [30.0]
+            wait_seconds = min(waits)
+            stop_event.wait(min(max(wait_seconds, 0.5), 30.0))
+    finally:
+        if behavior_runtime is not None and behavior_runtime is not _MISSING:
+            try:
+                behavior_runtime[1].close()
+            except Exception:
+                pass
     print("[调度器] 已退出", flush=True)
     return 0
 
@@ -160,6 +312,12 @@ def main(argv=None) -> int:
     jobs = build_jobs()
     if args.list:
         print_schedule(jobs)
+        runtime = _load_behavior_runtime()
+        try:
+            print_behavior_schedule(now=datetime.now(), runtime=runtime)
+        finally:
+            if runtime is not None:
+                runtime[1].close()
         return 0
     return run_scheduler(jobs)
 

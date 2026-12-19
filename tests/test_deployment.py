@@ -39,6 +39,34 @@ class DeploymentPathsTests(unittest.TestCase):
                 ],
             )
 
+    def test_behavior_database_uses_data_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["BILI_LOTTERY_DATA_DIR"] = tmp
+            code = (
+                "from bilibili_lottery import paths\n"
+                "print(paths.BEHAVIOR_DB_FILE)\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=PROJECT_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(
+                result.stdout.strip(),
+                str(Path(tmp) / "behavior.db"),
+            )
+
+    def test_compose_passes_behavior_dry_run(self):
+        compose = (PROJECT_ROOT / "docker-compose.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("BILI_BEHAVIOR_DRY_RUN", compose)
+        self.assertIn("./data:/app/data", compose)
+
     def test_config_loaded_from_data_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "config.py"

@@ -9,5 +9,6 @@ services:
       TZ: Asia/Shanghai
       BILI_LOTTERY_DATA_DIR: /app/data
       BILI_DISABLE_JOBS: ${BILI_DISABLE_JOBS:-}
+      BILI_BEHAVIOR_DRY_RUN: ${BILI_BEHAVIOR_DRY_RUN:-}
     volumes:
       - ./data:/app/data

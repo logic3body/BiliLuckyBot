@@ -4,7 +4,16 @@ import asyncio
 import random
 
 import aiohttp
-from bilibili_api import Credential, dynamic, search, session, user
+from bilibili_api import (
+    Credential,
+    dynamic,
+    favorite_list,
+    homepage,
+    search,
+    session,
+    user,
+    video,
+)
 from bilibili_api.comment import CommentResourceType, send_comment
 from bilibili_api.dynamic import DynamicType
 from bilibili_api.utils.network import Api
@@ -49,6 +58,171 @@ class BiliClient:
             "获取用户信息失败",
             lambda: user.get_self_info(self.credential),
         )
+
+    async def get_self_history(self, page_num: int = 1, per_page_item: int = 100) -> dict:
+        """获取当前账号浏览历史"""
+        return await self._call(
+            "获取历史记录失败",
+            lambda: user.get_self_history(
+                page_num=page_num,
+                per_page_item=per_page_item,
+                credential=self.credential,
+            ),
+        )
+
+    async def get_self_coins(self) -> int:
+        """获取当前账号硬币余额"""
+        return await self._call(
+            "获取硬币余额失败",
+            lambda: user.get_self_coins(self.credential),
+        )
+
+    async def get_homepage_videos(self) -> dict:
+        """获取首页推荐视频"""
+        return await self._call(
+            "获取首页推荐失败",
+            lambda: homepage.get_videos(credential=self.credential),
+        )
+
+    async def get_user_followings(
+        self, uid: int, page: int = 1, page_size: int = 100
+    ) -> dict:
+        """获取账号关注列表"""
+        return await self._call(
+            "获取关注列表失败",
+            lambda: user.User(uid=int(uid), credential=self.credential)
+            .get_followings(pn=page, ps=page_size),
+        )
+
+    async def get_video_favorite_folders(self, uid: int) -> dict:
+        """获取视频收藏夹列表"""
+        return await self._call(
+            "获取收藏夹列表失败",
+            lambda: favorite_list.get_video_favorite_list(
+                uid=int(uid),
+                credential=self.credential,
+            ),
+        )
+
+    async def get_video_favorite_content(
+        self, media_id: int, page: int = 1
+    ) -> dict:
+        """获取视频收藏夹内容"""
+        return await self._call(
+            "获取收藏夹内容失败",
+            lambda: favorite_list.get_video_favorite_list_content(
+                media_id=int(media_id),
+                page=page,
+                credential=self.credential,
+            ),
+        )
+
+    async def search_videos(
+        self, keyword: str, page: int = 1, page_size: int = 20
+    ) -> dict:
+        """按关键词搜索视频"""
+        return await self._call(
+            "搜索视频失败",
+            lambda: search.search_by_type(
+                keyword=keyword,
+                search_type=search.SearchObjectType.VIDEO,
+                page=page,
+                page_size=page_size,
+            ),
+        )
+
+    async def get_video_info(self, bvid: str) -> dict:
+        """获取视频详情"""
+        return await self._call(
+            "获取视频详情失败",
+            lambda: video.Video(
+                bvid=bvid,
+                credential=self.credential,
+            ).get_info(),
+        )
+
+    async def get_video_tags(self, bvid: str) -> list:
+        """获取视频标签"""
+        return await self._call(
+            "获取视频标签失败",
+            lambda: video.Video(
+                bvid=bvid,
+                credential=self.credential,
+            ).get_tags(),
+        )
+
+    async def get_video_relation(self, bvid: str) -> dict:
+        """获取视频与当前账号的关系"""
+        return await self._call(
+            "获取视频关系失败",
+            lambda: video.Video(
+                bvid=bvid,
+                credential=self.credential,
+            ).get_relation(),
+        )
+
+    async def like_video(self, bvid: str) -> None:
+        """点赞视频"""
+        await self._call(
+            "点赞视频失败",
+            lambda: video.Video(
+                bvid=bvid,
+                credential=self.credential,
+            ).like(status=True),
+            base_delay=2.0,
+        )
+
+    async def pay_coin_video(self, bvid: str, num: int = 1) -> None:
+        """给视频投币"""
+        await self._call(
+            "投币失败",
+            lambda: video.Video(
+                bvid=bvid,
+                credential=self.credential,
+            ).pay_coin(num=num, like=False),
+            base_delay=2.0,
+        )
+
+    async def set_video_favorite(self, bvid: str, media_id: int) -> None:
+        """收藏视频到指定收藏夹"""
+        await self._call(
+            "收藏视频失败",
+            lambda: video.Video(
+                bvid=bvid,
+                credential=self.credential,
+            ).set_favorite(add_media_ids=[int(media_id)]),
+            base_delay=2.0,
+        )
+
+    async def report_watch_history(
+        self, bvid: str, progress: int = 0, cid: int | None = None
+    ) -> None:
+        """上报视频观看进度"""
+        await self._call(
+            "上报观看进度失败",
+            lambda: video.Video(
+                bvid=bvid,
+                credential=self.credential,
+            ).report_watch_history(
+                progress=int(progress),
+                page_index=0 if cid is None else None,
+                cid=int(cid) if cid is not None else None,
+            ),
+            base_delay=2.0,
+        )
+
+    async def comment_video(self, bvid: str, content: str) -> None:
+        """评论视频"""
+        async def operation():
+            aid = video.Video(bvid=bvid, credential=self.credential).get_aid()
+            return await send_comment(
+                text=content,
+                oid=int(aid),
+                type_=CommentResourceType.VIDEO,
+                credential=self.credential,
+            )
+
+        await self._call("评论视频失败", operation, base_delay=2.0)
 
     async def get_at_notifications(self) -> dict:
         """获取 @ 我的通知"""
