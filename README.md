@@ -61,7 +61,7 @@ docker compose exec lottery python login_qrcode.py
 | `run` | 每天 10:00 | 爬取目标动态并自动参与抽奖 |
 | `check-lottery` | 每天 09:00、21:00 | 检测中奖通知并推送 |
 | `follow` | 每天 12:00 | 扫描关注流中的抽奖并参与 |
-| `clean` | 每月 1 日 03:00 | 清理 30 天前的旧动态 |
+| `clean` | 每月 1 日 03:00 | 分批清理 90 天前的旧转发，每批 50 条直到清完 |
 
 账号行为模拟不再使用固定时间任务，而是每天在 08:00–23:30 内动态安排 2–4 次、每次约 8–20 分钟的会话，并避开固定抽奖任务前后 25 分钟；固定抽奖任务始终优先执行。
 
@@ -217,11 +217,14 @@ python fetch.py behavior run-session --session-id <id>
 # 立即执行一次行为会话（兼容入口，可选浏览数量上限）
 python fetch.py random [N]
 
-# 清理旧动态（预览）
-python fetch.py clean --days 30
+# 清理 90 天前的旧转发（预览第一批，每批最多 50 条）
+python fetch.py clean --days 90
 
-# 清理旧动态（直接删除）
-python fetch.py clean --days 30 --confirm
+# 清理 90 天前的旧转发（每批 50 条，循环清理直到没有剩余）
+python fetch.py clean --days 90 --confirm
+
+# 清理所有类型的旧动态
+python fetch.py clean --days 90 --all
 
 # 自动发现潜在聚合账号
 python fetch.py discover

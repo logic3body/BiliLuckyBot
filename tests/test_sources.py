@@ -82,7 +82,15 @@ def _opus_info(dyn_id, pub_ts):
     }
 
 
-def _feed_item(dyn_id, desc=None, opus=None, mid=100, name="UP", pub_ts=0):
+def _feed_item(
+    dyn_id,
+    desc=None,
+    opus=None,
+    mid=100,
+    name="UP",
+    pub_ts=0,
+    dyn_type=None,
+):
     module_dynamic = {}
     if desc is not None:
         module_dynamic["desc"] = {
@@ -93,7 +101,7 @@ def _feed_item(dyn_id, desc=None, opus=None, mid=100, name="UP", pub_ts=0):
             "type": "MAJOR_TYPE_OPUS",
             "opus": {"summary": {"text": opus}},
         }
-    return {
+    item = {
         "id_str": str(dyn_id),
         "modules": {
             "module_author": {
@@ -104,6 +112,9 @@ def _feed_item(dyn_id, desc=None, opus=None, mid=100, name="UP", pub_ts=0):
             "module_dynamic": module_dynamic,
         },
     }
+    if dyn_type is not None:
+        item["type"] = dyn_type
+    return item
 
 
 class FetchUpDynamicsTests(unittest.IsolatedAsyncioTestCase):
@@ -446,6 +457,77 @@ class FetchOwnDynamicsTests(unittest.IsolatedAsyncioTestCase):
         old_dynamics = await fetch_own_dynamics(777, client, days=30)
         self.assertEqual(old_dynamics, [])
         self.assertEqual(client.calls, [("user_page", 777, None)])
+
+    async def test_filters_forward_only_and_stops_at_limit(self):
+        now = int(time.time())
+        old_ts = now - 40 * 86400
+        client = FakeClient(
+            user_pages=[
+                {
+                    "items": [
+                        _feed_item(
+                            "21", desc="旧转发一", pub_ts=old_ts,
+                            dyn_type="DYNAMIC_TYPE_FORWARD",
+                        ),
+                        _feed_item(
+                            "22", desc="旧原创", pub_ts=old_ts,
+                            dyn_type="DYNAMIC_TYPE_WORD",
+                        ),
+                        _feed_item(
+                            "23", desc="旧转发二", pub_ts=old_ts,
+                            dyn_type="DYNAMIC_TYPE_FORWARD",
+                        ),
+                        _feed_item(
+                            "24", desc="旧转发三", pub_ts=old_ts,
+                            dyn_type="DYNAMIC_TYPE_FORWARD",
+                        ),
+                    ],
+                    "has_more": True,
+                    "offset": "NEXT",
+                }
+            ]
+        )
+
+        old_dynamics = await fetch_own_dynamics(
+            777, client, days=30, forwards_only=True, limit=2
+        )
+
+        self.assertEqual(
+            [item["dynamic_id"] for item in old_dynamics],
+            ["21", "23"],
+        )
+        self.assertEqual(client.calls, [("user_page", 777, None)])
+
+    async def test_skips_excluded_ids(self):
+        now = int(time.time())
+        old_ts = now - 40 * 86400
+        client = FakeClient(
+            user_pages=[
+                {
+                    "items": [
+                        _feed_item(
+                            "31", desc="已删除", pub_ts=old_ts,
+                            dyn_type="DYNAMIC_TYPE_FORWARD",
+                        ),
+                        _feed_item(
+                            "32", desc="旧转发", pub_ts=old_ts,
+                            dyn_type="DYNAMIC_TYPE_FORWARD",
+                        ),
+                    ],
+                    "has_more": False,
+                }
+            ]
+        )
+
+        old_dynamics = await fetch_own_dynamics(
+            777, client, days=30, forwards_only=True,
+            limit=2, exclude_ids={"31"},
+        )
+
+        self.assertEqual(
+            [item["dynamic_id"] for item in old_dynamics],
+            ["32"],
+        )
 
 
 if __name__ == "__main__":

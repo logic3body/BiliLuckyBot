@@ -31,7 +31,12 @@ DEFAULT_JOBS: tuple[ScheduledJob, ...] = (
     ScheduledJob("run", ("run",), ((10, 0),)),
     ScheduledJob("check-lottery", ("check-lottery",), ((9, 0), (21, 0))),
     ScheduledJob("follow", ("follow",), ((12, 0),)),
-    ScheduledJob("clean", ("clean", "--days", "30", "--confirm"), ((3, 0),), day_of_month=1),
+    ScheduledJob(
+        "clean",
+        ("clean", "--days", "90", "--limit", "50", "--confirm"),
+        ((3, 0),),
+        day_of_month=1,
+    ),
 )
 
 

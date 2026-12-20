@@ -81,6 +81,10 @@ class NextRunTests(unittest.TestCase):
         self.assertEqual(jobs["follow"].times, ((12, 0),))
         self.assertEqual(jobs["clean"].times, ((3, 0),))
         self.assertEqual(jobs["clean"].day_of_month, 1)
+        self.assertEqual(
+            jobs["clean"].args,
+            ("clean", "--days", "90", "--limit", "50", "--confirm"),
+        )
 
     def test_default_jobs_unique_names(self):
         names = [job.name for job in scheduler.DEFAULT_JOBS]

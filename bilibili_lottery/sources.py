@@ -598,10 +598,24 @@ class FollowFeedSource:
         return SourceFetchResult(candidates=candidates)
 
 
+def _is_forward_dynamic(item: dict) -> bool:
+    """判断动态是否为转发，兼容新旧接口字段"""
+    dyn_type = item.get("type")
+    if isinstance(dyn_type, int):
+        return dyn_type == 1
+    if isinstance(dyn_type, str):
+        return dyn_type.upper() == "DYNAMIC_TYPE_FORWARD"
+    return bool(item.get("orig"))
+
+
 async def fetch_own_dynamics(
     uid: int,
     client: BiliClient,
     days: int = 30,
+    page_delay: float = 0.0,
+    forwards_only: bool = False,
+    limit: int | None = None,
+    exclude_ids: set | None = None,
 ) -> list:
     """获取自己账号中指定天数前的旧动态
 
@@ -609,6 +623,10 @@ async def fetch_own_dynamics(
         uid: 自己的 UID
         client: B站 API 客户端
         days: 删除 N 天前的动态
+        page_delay: 分页请求间隔（秒）
+        forwards_only: 是否只返回转发动态
+        limit: 最多返回的条数；None 或 <=0 表示不限制
+        exclude_ids: 需要跳过的动态 ID 集合
 
     Returns:
         list[dict]: 旧动态列表，每项包含 dynamic_id, timestamp, content_summary
@@ -617,6 +635,7 @@ async def fetch_own_dynamics(
     old_dynamics = []
     offset = None
     pn = 1
+    label = "旧转发" if forwards_only else "旧动态"
 
     while True:
         result = await client.get_user_feed_page(uid, offset=offset)
@@ -628,6 +647,10 @@ async def fetch_own_dynamics(
         for item in items:
             dyn_id_str = item.get("id_str", "")
             if not dyn_id_str:
+                continue
+            if exclude_ids and dyn_id_str in exclude_ids:
+                continue
+            if forwards_only and not _is_forward_dynamic(item):
                 continue
 
             modules = item.get("modules", {}) or {}
@@ -642,6 +665,9 @@ async def fetch_own_dynamics(
                     "timestamp": timestamp,
                     "content_summary": content_summary,
                 })
+                if limit is not None and limit > 0 and len(old_dynamics) >= limit:
+                    print(f"  已达到单次上限 {limit} 条，停止继续扫描")
+                    return old_dynamics
 
         if not result.get("has_more"):
             break
@@ -651,6 +677,8 @@ async def fetch_own_dynamics(
         offset = new_offset
         pn += 1
         if pn % 10 == 0 or old_dynamics:
-            print(f"  已扫描 {pn} 页, 找到 {len(old_dynamics)} 条旧动态...")
+            print(f"  已扫描 {pn} 页, 找到 {len(old_dynamics)} 条{label}...")
+        if page_delay > 0:
+            await asyncio.sleep(random.uniform(page_delay, page_delay * 1.5))
 
     return old_dynamics
