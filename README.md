@@ -7,7 +7,7 @@
 - 自动获取 UP 主动态（支持去重）
 - 分类提取：转发抽奖、充电抽奖、预约抽奖、互动抽奖
 - 智能解析抽奖要求（关注/转发/评论/点赞）
-- 失败重试机制（每操作 3 次重试）
+- 网络异常重试、风控/Cookie 失效停止任务，抽奖动作支持幂等跳过已完成步骤
 - 完整操作日志（JSON Lines 格式）
 - 中奖检测与 Server 酱推送
 - Cookie 有效性检查与自动刷新
@@ -117,6 +117,7 @@ data/
 ├── credential.json      # 登录凭证（自动刷新）
 ├── state.db             # 参与状态、游标、已发现来源
 ├── behavior.db          # 行为计划、画像、内容池、动作幂等与熔断
+├── clean_checkpoint.json # 旧动态清理断点（清理完成后自动删除）
 ├── dynamics/            # 动态缓存和分类结果
 ├── logs/                # 每日操作日志（保留 7 天）
 └── qrcode.png           # 最近一次登录二维码
@@ -126,7 +127,7 @@ data/
 
 ## 本地运行
 
-本地开发仍可使用 `uv`：
+本地开发仍可使用 `uv`，依赖以 `pyproject.toml` 和 `uv.lock` 为准；`requirements.txt` 已同步列出相同依赖供 pip 环境参考：
 
 ```bash
 uv sync
@@ -217,14 +218,14 @@ python fetch.py behavior run-session --session-id <id>
 # 立即执行一次行为会话（兼容入口，可选浏览数量上限）
 python fetch.py random [N]
 
-# 清理 90 天前的旧转发（预览第一批，每批最多 50 条）
+# 预览 90 天前的旧转发（一次性扫描，确认后每批最多删除 50 条）
 python fetch.py clean --days 90
 
-# 清理 90 天前的旧转发（每批 50 条，循环清理直到没有剩余）
+# 清理 90 天前的旧转发（分批限速删除，直到全部完成）
 python fetch.py clean --days 90 --confirm
 
 # 清理所有类型的旧动态
-python fetch.py clean --days 90 --all
+python fetch.py clean --days 90 --all --confirm
 
 # 自动发现潜在聚合账号
 python fetch.py discover
@@ -262,6 +263,6 @@ python fetch.py sources ignore <uid>
 
 - 凭证信息仅本地和你的服务器使用，不会上传；不要提交 `data/` 或 `config.py`。
 - 行为模拟产生的 `behavior.db`、日志和预览不会输出 Cookie/Token；预览与 `BILI_BEHAVIOR_DRY_RUN=1` 不调用写接口。
-- 建议保持合理的任务间隔，避免频繁写操作触发风控；遇到风控或登录失效请先处理后再恢复运行。
+- 建议保持合理的任务间隔，避免频繁写操作触发风控；遇到风控或登录失效请先处理后再恢复运行。旧动态清理中断后会保留 `clean_checkpoint.json`，同账号重新运行相同清理命令会直接续删剩余条目而不再重新扫描。
 - Cookie 约 30 天有效；`credential.json` 包含刷新令牌时会自动续期，失效时按推送提醒重新扫码。
 - 首次更换运行环境后，建议先手动执行 `docker compose exec lottery python fetch.py check-cookie` 验证登录状态。

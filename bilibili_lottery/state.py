@@ -56,6 +56,16 @@ CREATE TABLE IF NOT EXISTS discovered_source_events (
 )
 """
 
+PARTICIPATION_ACTIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS participation_actions (
+    dyn_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'success',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (dyn_id, action)
+)
+"""
+
 DISCOVERED_STATUS_CANDIDATE = "candidate"
 DISCOVERED_STATUS_ENABLED = "enabled"
 DISCOVERED_STATUS_IGNORED = "ignored"
@@ -89,6 +99,7 @@ class StateStore:
         self._conn.execute(CURSOR_SCHEMA)
         self._conn.execute(DISCOVERED_SCHEMA)
         self._conn.execute(DISCOVERED_EVENTS_SCHEMA)
+        self._conn.execute(PARTICIPATION_ACTIONS_SCHEMA)
         self._conn.commit()
 
     def close(self):
@@ -237,6 +248,33 @@ class StateStore:
                 now,
                 now,
             ),
+        )
+        self._conn.commit()
+
+    def get_completed_actions(self, dyn_id: str) -> set[str]:
+        """获取指定动态已成功完成的动作集合，用于失败重试时避免重复执行"""
+        rows = self._conn.execute(
+            """
+            SELECT action FROM participation_actions
+            WHERE dyn_id = ? AND status = 'success'
+            """,
+            (str(dyn_id),),
+        ).fetchall()
+        return {row["action"] for row in rows}
+
+    def mark_action_completed(self, dyn_id: str, action: str):
+        """记录指定动态的单个动作已成功完成"""
+        now = _now()
+        self._conn.execute(
+            """
+            INSERT INTO participation_actions
+                (dyn_id, action, status, updated_at)
+            VALUES (?, ?, 'success', ?)
+            ON CONFLICT(dyn_id, action) DO UPDATE SET
+                status = excluded.status,
+                updated_at = excluded.updated_at
+            """,
+            (str(dyn_id), str(action), now),
         )
         self._conn.commit()
 

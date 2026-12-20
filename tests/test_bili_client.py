@@ -4,8 +4,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from bilibili_api import Credential, user
 from bilibili_api.comment import CommentResourceType
 from bilibili_api.dynamic import DynamicType
+from bilibili_api.exceptions import (
+    NetworkException,
+    ResponseCodeException,
+)
 
-from bilibili_lottery.bili_client import BiliClient, get_hot_dynamics
+from bilibili_lottery.bili_client import (
+    BiliAuthError,
+    BiliClient,
+    BiliRiskControlError,
+    get_hot_dynamics,
+)
 
 
 class BiliClientTests(unittest.IsolatedAsyncioTestCase):
@@ -27,7 +36,9 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
         mock_valid.assert_awaited_once()
 
     async def test_retry_then_success(self):
-        mock_get_at = AsyncMock(side_effect=[RuntimeError("boom"), {"items": [1]}])
+        mock_get_at = AsyncMock(
+            side_effect=[NetworkException(500, "boom"), {"items": [1]}]
+        )
         with (
             patch("bilibili_lottery.bili_client.session.get_at", mock_get_at),
             patch(
@@ -43,7 +54,7 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
         mock_sleep.assert_awaited_once()
 
     async def test_exhausted_retries_raise(self):
-        mock_get_at = AsyncMock(side_effect=RuntimeError("down"))
+        mock_get_at = AsyncMock(side_effect=NetworkException(500, "down"))
         with (
             patch("bilibili_lottery.bili_client.session.get_at", mock_get_at),
             patch(
@@ -51,11 +62,59 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(),
             ) as mock_sleep,
         ):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(NetworkException):
                 await self.client.get_at_notifications()
 
         self.assertEqual(mock_get_at.await_count, 3)
         self.assertEqual(mock_sleep.await_count, 2)
+
+    async def test_risk_control_stops_without_retry(self):
+        operation = AsyncMock(
+            side_effect=ResponseCodeException(-352, "风控验证失败")
+        )
+        with (
+            patch(
+                "bilibili_lottery.bili_client.asyncio.sleep",
+                new=AsyncMock(),
+            ) as mock_sleep,
+        ):
+            with self.assertRaisesRegex(BiliRiskControlError, "风控"):
+                await self.client._call("测试操作", operation)
+
+        self.assertEqual(operation.await_count, 1)
+        mock_sleep.assert_not_awaited()
+
+    async def test_auth_error_stops_without_retry(self):
+        operation = AsyncMock(
+            side_effect=ResponseCodeException(-101, "账号未登录")
+        )
+        with (
+            patch(
+                "bilibili_lottery.bili_client.asyncio.sleep",
+                new=AsyncMock(),
+            ) as mock_sleep,
+        ):
+            with self.assertRaisesRegex(BiliAuthError, "Cookie"):
+                await self.client._call("测试操作", operation)
+
+        self.assertEqual(operation.await_count, 1)
+        mock_sleep.assert_not_awaited()
+
+    async def test_business_error_not_retried(self):
+        operation = AsyncMock(
+            side_effect=ResponseCodeException(-400, "请求错误")
+        )
+        with (
+            patch(
+                "bilibili_lottery.bili_client.asyncio.sleep",
+                new=AsyncMock(),
+            ) as mock_sleep,
+        ):
+            with self.assertRaises(ResponseCodeException):
+                await self.client._call("测试操作", operation)
+
+        self.assertEqual(operation.await_count, 1)
+        mock_sleep.assert_not_awaited()
 
     async def test_get_self_info(self):
         mock_info = AsyncMock(return_value={"mid": 123})
@@ -226,7 +285,9 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_follow_user_new_and_retry(self):
         fake_user = MagicMock()
-        fake_user.modify_relation = AsyncMock(side_effect=[RuntimeError("x"), None])
+        fake_user.modify_relation = AsyncMock(
+            side_effect=[NetworkException(500, "x"), None]
+        )
         fake_cls = MagicMock(return_value=fake_user)
         with (
             patch("bilibili_lottery.bili_client.user.User", fake_cls),

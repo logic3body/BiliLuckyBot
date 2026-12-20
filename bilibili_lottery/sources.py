@@ -608,30 +608,53 @@ def _is_forward_dynamic(item: dict) -> bool:
     return bool(item.get("orig"))
 
 
+def _get_forward_origin_id(item: dict) -> str:
+    """提取转发动态对应的原动态 ID，无法识别时返回空字符串"""
+    orig = item.get("orig")
+    if not isinstance(orig, dict):
+        return ""
+    for key in ("id_str", "id"):
+        value = orig.get(key)
+        if value:
+            return str(value)
+    basic = orig.get("basic")
+    if isinstance(basic, dict):
+        rid = basic.get("rid_str") or basic.get("rid")
+        if rid:
+            return str(rid)
+    return ""
+
+
 async def fetch_own_dynamics(
     uid: int,
     client: BiliClient,
-    days: int = 30,
+    days: int | None = 30,
     page_delay: float = 0.0,
     forwards_only: bool = False,
     limit: int | None = None,
     exclude_ids: set | None = None,
+    include_origin: bool = False,
 ) -> list:
     """获取自己账号中指定天数前的旧动态
 
     Args:
         uid: 自己的 UID
         client: B站 API 客户端
-        days: 删除 N 天前的动态
+        days: 获取 N 天前的动态；None 表示不按时间过滤
         page_delay: 分页请求间隔（秒）
         forwards_only: 是否只返回转发动态
         limit: 最多返回的条数；None 或 <=0 表示不限制
         exclude_ids: 需要跳过的动态 ID 集合
+        include_origin: 是否在结果中包含转发原动态 ID
 
     Returns:
         list[dict]: 旧动态列表，每项包含 dynamic_id, timestamp, content_summary
     """
-    cutoff_ts = int((datetime.now() - timedelta(days=days)).timestamp())
+    cutoff_ts = (
+        None
+        if days is None
+        else int((datetime.now() - timedelta(days=days)).timestamp())
+    )
     old_dynamics = []
     offset = None
     pn = 1
@@ -658,13 +681,16 @@ async def fetch_own_dynamics(
             pub_ts = author.get("pub_ts", "0")
             timestamp = int(pub_ts) if pub_ts else 0
 
-            if timestamp < cutoff_ts:
+            if cutoff_ts is None or timestamp < cutoff_ts:
                 content_summary = extract_text_from_feed_item(item)[:50]
-                old_dynamics.append({
+                record = {
                     "dynamic_id": dyn_id_str,
                     "timestamp": timestamp,
                     "content_summary": content_summary,
-                })
+                }
+                if include_origin:
+                    record["origin_id"] = _get_forward_origin_id(item)
+                old_dynamics.append(record)
                 if limit is not None and limit > 0 and len(old_dynamics) >= limit:
                     print(f"  已达到单次上限 {limit} 条，停止继续扫描")
                     return old_dynamics

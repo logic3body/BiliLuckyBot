@@ -7,7 +7,7 @@ import random
 
 from bilibili_api import Credential
 
-from .bili_client import BiliClient
+from .bili_client import BiliClient, BiliStopTaskError
 from .utils import log_action
 
 
@@ -81,7 +81,9 @@ async def participate_forward_lottery(
     uid: int,
     requirements: dict,
     credential: Credential,
-    comment_content: str = "参与抽奖"
+    comment_content: str = "参与抽奖",
+    completed_actions: set[str] | None = None,
+    on_action_success=None,
 ):
     """
     参与转发抽奖
@@ -92,55 +94,95 @@ async def participate_forward_lottery(
         requirements: 需要执行的操作 {"follow": bool, "repost": bool, "comment": bool, "like": bool}
         credential: 登录凭证
         comment_content: 评论内容
+        completed_actions: 已成功完成的动作集合，用于失败重试时跳过
+        on_action_success: 单个动作成功后的回调，用于持久化幂等状态
     """
     results = {}
+    completed = set(completed_actions or ())
+
+    def mark_success(action: str):
+        completed.add(action)
+        if on_action_success is not None:
+            on_action_success(action)
 
     # 1. 关注
     if requirements.get("follow"):
-        try:
-            print(f"正在关注 UP 主 {uid}...")
-            await follow_user(uid, credential)
-            print(f"关注完成")
+        if "follow" in completed:
+            print(f"UP 主 {uid} 已关注，跳过")
             results["follow"] = True
-            await asyncio.sleep(random.uniform(2, 4))
-        except Exception as e:
-            print(f"关注失败: {e}")
-            results["follow"] = False
+        else:
+            try:
+                print(f"正在关注 UP 主 {uid}...")
+                await follow_user(uid, credential)
+            except BiliStopTaskError:
+                raise
+            except Exception as e:
+                print(f"关注失败: {e}")
+                results["follow"] = False
+            else:
+                print(f"关注完成")
+                results["follow"] = True
+                mark_success("follow")
+                await asyncio.sleep(random.uniform(2, 4))
 
     # 2. 转发
     if requirements.get("repost"):
-        try:
-            print(f"正在转发动态 {dynamic_id}...")
-            await repost_dynamic(dynamic_id, credential)
-            print(f"转发完成")
+        if "repost" in completed:
+            print(f"动态 {dynamic_id} 已转发，跳过")
             results["repost"] = True
-            await asyncio.sleep(random.uniform(3, 5))
-        except Exception as e:
-            print(f"转发失败: {e}")
-            results["repost"] = False
+        else:
+            try:
+                print(f"正在转发动态 {dynamic_id}...")
+                await repost_dynamic(dynamic_id, credential)
+            except BiliStopTaskError:
+                raise
+            except Exception as e:
+                print(f"转发失败: {e}")
+                results["repost"] = False
+            else:
+                print(f"转发完成")
+                results["repost"] = True
+                mark_success("repost")
+                await asyncio.sleep(random.uniform(3, 5))
 
     # 3. 评论
     if requirements.get("comment"):
-        try:
-            print(f"正在评论动态 {dynamic_id}...")
-            await comment_dynamic(dynamic_id, comment_content, credential)
-            print(f"评论完成")
+        if "comment" in completed:
+            print(f"动态 {dynamic_id} 已评论，跳过")
             results["comment"] = True
-            await asyncio.sleep(random.uniform(2, 4))
-        except Exception as e:
-            print(f"评论失败: {e}")
-            results["comment"] = False
+        else:
+            try:
+                print(f"正在评论动态 {dynamic_id}...")
+                await comment_dynamic(dynamic_id, comment_content, credential)
+            except BiliStopTaskError:
+                raise
+            except Exception as e:
+                print(f"评论失败: {e}")
+                results["comment"] = False
+            else:
+                print(f"评论完成")
+                results["comment"] = True
+                mark_success("comment")
+                await asyncio.sleep(random.uniform(2, 4))
 
     # 4. 点赞
     if requirements.get("like"):
-        try:
-            print(f"正在点赞动态 {dynamic_id}...")
-            await like_dynamic(dynamic_id, credential)
-            print(f"点赞完成")
+        if "like" in completed:
+            print(f"动态 {dynamic_id} 已点赞，跳过")
             results["like"] = True
-        except Exception as e:
-            print(f"点赞失败: {e}")
-            results["like"] = False
+        else:
+            try:
+                print(f"正在点赞动态 {dynamic_id}...")
+                await like_dynamic(dynamic_id, credential)
+            except BiliStopTaskError:
+                raise
+            except Exception as e:
+                print(f"点赞失败: {e}")
+                results["like"] = False
+            else:
+                print(f"点赞完成")
+                results["like"] = True
+                mark_success("like")
 
     failed_required = [
         action
@@ -159,12 +201,21 @@ async def participate_interactive_lottery(
     dynamic_id: str,
     uid: int,
     credential: Credential,
+    completed_actions: set[str] | None = None,
+    on_action_success=None,
 ):
     """
     参与互动抽奖（通过参与按钮一键完成关注+转发）
     """
     requirements = {"follow": True, "repost": True, "comment": False, "like": False}
-    return await participate_forward_lottery(dynamic_id, uid, requirements, credential)
+    return await participate_forward_lottery(
+        dynamic_id,
+        uid,
+        requirements,
+        credential,
+        completed_actions=completed_actions,
+        on_action_success=on_action_success,
+    )
 
 
 # 普通评论模板（非抽奖相关）
@@ -228,6 +279,8 @@ async def random_interact_hot(dynamic_id: str, credential: Credential, actions: 
             await like_dynamic(dynamic_id, credential)
             results["like"] = True
             await asyncio.sleep(random.uniform(1, 3))
+        except BiliStopTaskError:
+            raise
         except Exception as e:
             print(f"  点赞失败: {e}")
             results["like"] = False
@@ -239,6 +292,8 @@ async def random_interact_hot(dynamic_id: str, credential: Credential, actions: 
             await comment_dynamic(dynamic_id, comment, credential)
             results["comment"] = True
             await asyncio.sleep(random.uniform(1, 3))
+        except BiliStopTaskError:
+            raise
         except Exception as e:
             print(f"  评论失败: {e}")
             results["comment"] = False
@@ -248,6 +303,8 @@ async def random_interact_hot(dynamic_id: str, credential: Credential, actions: 
             print(f"  转发动态 {dynamic_id}...")
             await repost_dynamic(dynamic_id, credential)
             results["repost"] = True
+        except BiliStopTaskError:
+            raise
         except Exception as e:
             print(f"  转发失败: {e}")
             results["repost"] = False

@@ -7,15 +7,14 @@ import json
 import random
 import sys
 
-from bilibili_lottery.bili_client import BiliClient
+from bilibili_lottery.bili_client import BiliClient, BiliStopTaskError
+from bilibili_lottery.clean import cmd_clean
+from bilibili_lottery.follow import cmd_follow
 from bilibili_lottery.sources import (
-    FollowFeedSource,
     TargetAccountSource,
-    fetch_own_dynamics,
     get_dynamic_detail,
 )
 from bilibili_lottery.participant import (
-    delete_dynamic,
     participate_forward_lottery,
     participate_interactive_lottery,
     random_interact_hot,
@@ -256,7 +255,9 @@ async def cmd_run():
                 random_comment = random.choice(COMMENT_PRESETS)
                 result = await participate_forward_lottery(
                     dyn_id, author_uid, requirements, cred,
-                    comment_content=random_comment
+                    comment_content=random_comment,
+                    completed_actions=store.get_completed_actions(dyn_id),
+                    on_action_success=lambda action, dyn_id=dyn_id: store.mark_action_completed(dyn_id, action),
                 )
                 print(f"结果: {result}")
 
@@ -265,6 +266,8 @@ async def cmd_run():
                 )
                 print(f"已记录为已参与: {dyn_id}")
 
+            except BiliStopTaskError:
+                raise
             except Exception as e:
                 print(f"处理失败: {e}")
                 log_action("process_forward", dyn_id, 0, "failed", str(e))
@@ -300,7 +303,11 @@ async def cmd_run():
                 _, author_uid = await get_dynamic_detail(dyn_id, client)
                 print(f"作者 UID: {author_uid}")
 
-                result = await participate_interactive_lottery(dyn_id, author_uid, cred)
+                result = await participate_interactive_lottery(
+                    dyn_id, author_uid, cred,
+                    completed_actions=store.get_completed_actions(dyn_id),
+                    on_action_success=lambda action, dyn_id=dyn_id: store.mark_action_completed(dyn_id, action),
+                )
                 print(f"结果: {result}")
 
                 store.mark_participated(
@@ -308,6 +315,8 @@ async def cmd_run():
                 )
                 print(f"已记录为已参与: {dyn_id}")
 
+            except BiliStopTaskError:
+                raise
             except Exception as e:
                 print(f"处理失败: {e}")
                 log_action("process_interact", dyn_id, 0, "failed", str(e))
@@ -366,7 +375,9 @@ async def cmd_forward():
             random_comment = random.choice(COMMENT_PRESETS)
             result = await participate_forward_lottery(
                 dyn_id, author_uid, requirements, cred,
-                comment_content=random_comment
+                comment_content=random_comment,
+                completed_actions=store.get_completed_actions(dyn_id),
+                on_action_success=lambda action, dyn_id=dyn_id: store.mark_action_completed(dyn_id, action),
             )
             print(f"结果: {result}")
 
@@ -374,6 +385,8 @@ async def cmd_forward():
                 dyn_id, action="forward", author_uid=author_uid, url=url
             )
 
+        except BiliStopTaskError:
+            raise
         except Exception as e:
             print(f"失败: {e}")
             store.mark_failed(
@@ -422,13 +435,19 @@ async def cmd_interact():
             _, author_uid = await get_dynamic_detail(dyn_id, client)
             print(f"作者 UID: {author_uid}")
 
-            result = await participate_interactive_lottery(dyn_id, author_uid, cred)
+            result = await participate_interactive_lottery(
+                dyn_id, author_uid, cred,
+                completed_actions=store.get_completed_actions(dyn_id),
+                on_action_success=lambda action, dyn_id=dyn_id: store.mark_action_completed(dyn_id, action),
+            )
             print(f"结果: {result}")
 
             store.mark_participated(
                 dyn_id, action="interact", author_uid=author_uid, url=url
             )
 
+        except BiliStopTaskError:
+            raise
         except Exception as e:
             print(f"失败: {e}")
             store.mark_failed(
@@ -581,211 +600,6 @@ def _behavior_session_id_from_argv(argv) -> int | None:
         return None
 
 
-async def cmd_follow():
-    """处理关注动态流中的抽奖"""
-    try:
-        user_config = load_config()
-    except ModuleNotFoundError:
-        print("请先创建 config.py 文件")
-        return
-
-    cred = await ensure_credential()
-    client = BiliClient(cred)
-
-    # 获取自己的 UID
-    self_info = await client.get_self_info()
-    self_uid = self_info["mid"]
-
-    # 排除自己、抽奖汇总号、以及配置中额外的 UID
-    exclude_uids = {self_uid, user_config.TARGET_UID}
-    extra = getattr(user_config, "EXCLUDE_UIDS", [])
-    exclude_uids.update(extra)
-
-    # 扫描条数配置
-    scan_limit = getattr(user_config, "FOLLOW_SCAN_LIMIT", 500)
-
-    store = _get_state()
-
-    print("正在扫描关注动态流...")
-    source = FollowFeedSource()
-    fetched = await source.fetch(
-        client,
-        limit=scan_limit,
-        skip_ids=store.skip_ids(),
-        exclude_uids=exclude_uids,
-    )
-    candidates = fetched.candidates
-
-    if not candidates:
-        print("没有找到抽奖动态")
-        return
-
-    print(f"将参与 {len(candidates)} 条抽奖动态\n")
-
-    for i, c in enumerate(candidates, 1):
-        dyn_id = c.dyn_id
-        if not store.should_process(dyn_id):
-            continue
-
-        print(f"[{i}/{len(candidates)}] {c.author_name}: ", end="")
-        print(f"{c.content[:80]}...")
-
-        try:
-            requirements = parse_forward_requirements(
-                c.content, require_match=True
-            )
-            print(f"  解析要求: {requirements}")
-
-            random_comment = random.choice(COMMENT_PRESETS)
-            result = await participate_forward_lottery(
-                dyn_id, c.author_uid, requirements, cred,
-                comment_content=random_comment
-            )
-            print(f"  结果: {result}")
-
-            store.mark_participated(
-                dyn_id, action="follow", author_uid=c.author_uid, url=c.url
-            )
-
-        except Exception as e:
-            print(f"  处理失败: {e}")
-            log_action("process_follow", dyn_id, c.author_uid, "failed", str(e))
-            store.mark_failed(
-                dyn_id, str(e), action="follow",
-                author_uid=c.author_uid, url=c.url
-            )
-
-        await asyncio.sleep(random.uniform(5, 10))
-
-    print(f"\n关注动态流处理完成")
-
-
-async def cmd_clean(
-    days: int = 90,
-    confirm: bool = False,
-    forwards_only: bool = True,
-    limit: int | None = 50,
-):
-    """批量清理旧动态（默认只清理转发，确认后分批处理全部）"""
-    from datetime import datetime
-
-    try:
-        user_config = load_config()
-    except ModuleNotFoundError:
-        print("请先创建 config.py 文件")
-        return
-
-    cred = await ensure_credential()
-    client = BiliClient(cred)
-
-    # 获取自己的 UID（而非 TARGET_UID）
-    self_info = await client.get_self_info()
-    uid = self_info["mid"]
-    nickname = self_info.get("name", "")
-    print(f"当前账号: {nickname} (UID: {uid})")
-
-    kind = "转发" if forwards_only else "动态"
-    print(f"正在获取 {days} 天前的旧{kind}...")
-
-    total_success = 0
-    total_fail = 0
-    batch_no = 0
-    confirmed = confirm
-    deleted_ids: set[str] = set()
-
-    while True:
-        batch_no += 1
-        try:
-            old_dynamics = await fetch_own_dynamics(
-                uid,
-                client,
-                days=days,
-                page_delay=1.2,
-                forwards_only=forwards_only,
-                limit=limit,
-                exclude_ids=deleted_ids,
-            )
-        except Exception as e:
-            print(f"获取旧{kind}失败: {e}")
-            break
-
-        if not old_dynamics:
-            if batch_no == 1:
-                print(f"没有找到 {days} 天前的旧{kind}")
-            else:
-                print(f"\n没有更多 {days} 天前的旧{kind}了")
-            break
-
-        # 按时间排序（旧的在前）
-        old_dynamics.sort(key=lambda x: x["timestamp"])
-
-        if batch_no == 1:
-            print(f"\n找到 {len(old_dynamics)} 条 {days} 天前的旧{kind}:\n")
-            print(f"{'序号':<6}{'发布时间':<22}{'动态 ID':<20}{'内容摘要'}")
-            print("-" * 80)
-            for i, d in enumerate(old_dynamics, 1):
-                pub_time = datetime.fromtimestamp(d["timestamp"]).strftime("%Y-%m-%d %H:%M:%S")
-                summary = d["content_summary"][:30] if d["content_summary"] else "(无文字内容)"
-                print(f"{i:<6}{pub_time:<22}{d['dynamic_id']:<20}{summary}")
-
-            if not confirmed:
-                if limit is not None and limit > 0 and len(old_dynamics) >= limit:
-                    print(f"\n本次仅预览第一批 {limit} 条；使用 --confirm 会分批清理全部旧{kind}。")
-                print(f"\n本批共 {len(old_dynamics)} 条旧{kind}将被删除。")
-                try:
-                    answer = input("确认删除？(y/N): ").strip().lower()
-                except EOFError:
-                    print("\n未检测到交互输入，已取消删除；请使用 --confirm 直接执行。")
-                    return
-                if answer != "y":
-                    print("已取消")
-                    return
-                confirmed = True
-        else:
-            print(f"\n第 {batch_no} 批: 找到 {len(old_dynamics)} 条 {days} 天前的旧{kind}")
-
-        print(f"\n开始删除第 {batch_no} 批（{len(old_dynamics)} 条）...")
-        batch_success = 0
-        batch_fail = 0
-
-        for i, d in enumerate(old_dynamics, 1):
-            dyn_id = d["dynamic_id"]
-            print(f"[{i}/{len(old_dynamics)}] 删除动态 {dyn_id}...", end=" ")
-            try:
-                result = await delete_dynamic(dyn_id, cred)
-                if result:
-                    print("成功")
-                    batch_success += 1
-                    total_success += 1
-                    deleted_ids.add(dyn_id)
-                else:
-                    print("失败")
-                    batch_fail += 1
-                    total_fail += 1
-            except Exception as e:
-                print(f"失败: {e}")
-                batch_fail += 1
-                total_fail += 1
-
-            # 随机延迟，避免触发风控
-            await asyncio.sleep(random.uniform(0.3, 0.8))
-
-        print(f"本批完成: 成功 {batch_success}, 失败 {batch_fail}")
-
-        if batch_fail:
-            print("本批出现失败（可能触发风控），停止后续批次；稍后可重新运行继续清理。")
-            break
-
-        if limit is None or limit <= 0 or len(old_dynamics) < limit:
-            print(f"\n已没有更多 {days} 天前的旧{kind}了")
-            break
-
-        print("等待后继续下一批...")
-        await asyncio.sleep(random.uniform(3.0, 6.0))
-
-    print(f"\n清理完成: 成功 {total_success}, 失败 {total_fail}")
-
-
 def _print_discovered_sources(store: StateStore, status: str | None = None):
     rows = store.list_discovered_sources(status=status)
     if not rows:
@@ -828,6 +642,8 @@ async def cmd_discover():
         self_uid = self_info.get("mid") if isinstance(self_info, dict) else None
         if self_uid:
             exclude_uids.add(self_uid)
+    except BiliStopTaskError:
+        raise
     except Exception as e:
         print(f"获取当前账号信息失败，继续发现: {e}")
 
@@ -922,6 +738,9 @@ def main():
                 mark_session_missed(session_id, "run_lock")
             except Exception as mark_exc:
                 print(f"标记会话 missed 失败: {mark_exc}")
+        return 1
+    except BiliStopTaskError as e:
+        print(f"任务已停止: {e}")
         return 1
 
 

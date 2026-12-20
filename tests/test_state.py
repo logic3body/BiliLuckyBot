@@ -61,6 +61,26 @@ class StateStoreTests(unittest.TestCase):
         self.assertEqual(record["attempts"], 2)
         self.assertIsNone(record["last_error"])
 
+    def test_completed_actions_persist_across_connections(self):
+        self.assertEqual(self.store.get_completed_actions("123"), set())
+        self.store.mark_action_completed("123", "repost")
+        self.store.mark_action_completed("123", "comment")
+        self.assertEqual(
+            self.store.get_completed_actions("123"),
+            {"repost", "comment"},
+        )
+
+        self.store.close()
+        reopened = StateStore(self.db_path)
+        try:
+            self.assertEqual(
+                reopened.get_completed_actions("123"),
+                {"repost", "comment"},
+            )
+        finally:
+            reopened.close()
+        self.store = StateStore(self.db_path)
+
     def test_mark_skipped(self):
         self.store.mark_skipped("123", "已过期")
         self.assertFalse(self.store.should_process("123"))

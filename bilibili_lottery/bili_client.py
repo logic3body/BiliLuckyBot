@@ -16,6 +16,18 @@ from bilibili_api import (
 )
 from bilibili_api.comment import CommentResourceType, send_comment
 from bilibili_api.dynamic import DynamicType
+from bilibili_api.exceptions import (
+    ArgsException,
+    CredentialNoAcTimeValueException,
+    CredentialNoBiliJctException,
+    CredentialNoBuvid3Exception,
+    CredentialNoBuvid4Exception,
+    CredentialNoDedeUserIDException,
+    CredentialNoSessdataException,
+    LoginError,
+    NetworkException,
+    ResponseCodeException,
+)
 from bilibili_api.utils.network import Api
 from bilibili_api.utils.utils import get_api
 
@@ -23,6 +35,35 @@ from .parser import parse_opus_page_links
 
 DYNAMIC_API = get_api("dynamic")
 _OPUS_PAGE_TIMEOUT = aiohttp.ClientTimeout(total=20)
+RISK_CONTROL_CODES = {-352, -412}
+AUTH_ERROR_CODES = {-101, -111}
+AUTH_EXCEPTIONS = (
+    CredentialNoAcTimeValueException,
+    CredentialNoBiliJctException,
+    CredentialNoBuvid3Exception,
+    CredentialNoBuvid4Exception,
+    CredentialNoDedeUserIDException,
+    CredentialNoSessdataException,
+    LoginError,
+)
+RETRYABLE_EXCEPTIONS = (
+    NetworkException,
+    aiohttp.ClientError,
+    asyncio.TimeoutError,
+    ConnectionError,
+)
+
+
+class BiliStopTaskError(RuntimeError):
+    """需要立即停止当前任务的B站错误"""
+
+
+class BiliRiskControlError(BiliStopTaskError):
+    """B站接口触发风控，应停止当前任务"""
+
+
+class BiliAuthError(BiliStopTaskError):
+    """B站 Cookie 或登录凭证失效"""
 
 
 class BiliClient:
@@ -41,12 +82,40 @@ class BiliClient:
             try:
                 return await operation()
             except Exception as exc:
+                code = self._response_code(exc)
+                if isinstance(exc, ResponseCodeException) and code in RISK_CONTROL_CODES:
+                    raise BiliRiskControlError(
+                        f"{label}：触发B站风控（code={code}），已停止重试，"
+                        "请暂停操作并稍后再试"
+                    ) from exc
+                if isinstance(exc, AUTH_EXCEPTIONS) or (
+                    isinstance(exc, ResponseCodeException)
+                    and code in AUTH_ERROR_CODES
+                ):
+                    raise BiliAuthError(
+                        f"{label}：Cookie/登录凭证已失效，请重新登录或更新凭证"
+                    ) from exc
+                if isinstance(exc, ArgsException):
+                    raise
+                if isinstance(exc, ResponseCodeException):
+                    raise
+                if not isinstance(exc, RETRYABLE_EXCEPTIONS):
+                    raise
                 if attempt < retries - 1:
-                    wait = (attempt + 1) * base_delay + random.uniform(1, 2)
+                    wait = base_delay * (2 ** attempt) + random.uniform(1, 2)
                     print(f"{label}，{wait:.1f}秒后重试... ({attempt + 1}/{retries})")
                     await asyncio.sleep(wait)
                 else:
                     raise
+
+    @staticmethod
+    def _response_code(exc: Exception):
+        if not isinstance(exc, ResponseCodeException):
+            return None
+        try:
+            return int(exc.code)
+        except (TypeError, ValueError):
+            return exc.code
 
     async def check_cookie_valid(self) -> bool:
         """检查当前凭证是否有效"""

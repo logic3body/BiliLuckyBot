@@ -90,6 +90,7 @@ def _feed_item(
     name="UP",
     pub_ts=0,
     dyn_type=None,
+    orig=None,
 ):
     module_dynamic = {}
     if desc is not None:
@@ -114,6 +115,8 @@ def _feed_item(
     }
     if dyn_type is not None:
         item["type"] = dyn_type
+    if orig is not None:
+        item["orig"] = orig
     return item
 
 
@@ -497,6 +500,34 @@ class FetchOwnDynamicsTests(unittest.IsolatedAsyncioTestCase):
             ["21", "23"],
         )
         self.assertEqual(client.calls, [("user_page", 777, None)])
+
+    async def test_includes_origin_id_for_duplicate_cleanup(self):
+        client = FakeClient(
+            user_pages=[
+                {
+                    "items": [
+                        _feed_item(
+                            "41", desc="转发", pub_ts=100,
+                            dyn_type="DYNAMIC_TYPE_FORWARD",
+                            orig={"id_str": "900"},
+                        ),
+                        _feed_item(
+                            "42", desc="普通动态", pub_ts=100,
+                            dyn_type="DYNAMIC_TYPE_WORD",
+                        ),
+                    ],
+                    "has_more": False,
+                }
+            ]
+        )
+
+        old_dynamics = await fetch_own_dynamics(
+            777, client, days=None, forwards_only=True, include_origin=True
+        )
+
+        self.assertEqual(len(old_dynamics), 1)
+        self.assertEqual(old_dynamics[0]["dynamic_id"], "41")
+        self.assertEqual(old_dynamics[0]["origin_id"], "900")
 
     async def test_skips_excluded_ids(self):
         now = int(time.time())
