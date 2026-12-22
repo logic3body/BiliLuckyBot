@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime
 
 from .paths import CRAWLED_IDS_FILE, PARTICIPATED_FILE, STATE_DB_FILE
+from .redact import sanitize_text
 
 STATUS_PARTICIPATED = "participated"
 STATUS_FAILED = "failed"
@@ -216,7 +217,7 @@ class StateStore:
                 action,
                 "" if author_uid is None else str(author_uid),
                 url,
-                str(error),
+                sanitize_text(error, limit=300),
                 now,
                 now,
             ),
@@ -252,7 +253,7 @@ class StateStore:
                 action,
                 "" if author_uid is None else str(author_uid),
                 url,
-                reason or None,
+                sanitize_text(reason, limit=300) or None,
                 now,
                 now,
             ),

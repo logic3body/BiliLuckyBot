@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+umask 077
 
 if ! command -v docker >/dev/null 2>&1; then
     echo "未检测到 Docker，请先安装 Docker Engine 或 Docker Desktop"
@@ -38,6 +39,14 @@ if [ -d dynamics ] && [ ! -d data/dynamics ]; then
     cp -a dynamics data/dynamics
 fi
 
+chmod 700 data
+if [ -f data/config.py ]; then
+    chmod 600 data/config.py
+fi
+if [ -f data/credential.json ]; then
+    chmod 600 data/credential.json
+fi
+
 if [ ! -f data/config.py ] || grep -q "your_sessdata_here" data/config.py; then
     echo "提示：data/config.py 中仍是示例配置，请确认 TARGET_UID、SERVERCHAN_SCKEY 和凭证已填写"
 fi
@@ -54,3 +63,4 @@ echo "  查看日志: docker compose logs -f lottery"
 echo "  扫码登录: docker compose exec lottery python login_qrcode.py"
 echo "  停止服务: docker compose down"
 echo "  更新重部署: git pull && ./deploy.sh"
+echo "  启用防误提交: bash scripts/install_hooks.sh"

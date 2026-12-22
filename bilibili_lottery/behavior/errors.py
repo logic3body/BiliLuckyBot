@@ -1,9 +1,10 @@
 """行为模块异常分类与脱敏"""
 
 import asyncio
-import re
 
 import aiohttp
+
+from ..redact import sanitize_error
 
 
 class BehaviorError(RuntimeError):
@@ -26,17 +27,6 @@ class ApiLimitExceeded(BehaviorError):
 
 class SessionLocked(BehaviorError):
     """会话因运行锁冲突无法启动"""
-
-
-def sanitize_error(exc) -> str:
-    """生成不含凭证的简短错误摘要"""
-    text = str(exc).replace("\n", " ").strip()
-    text = re.sub(
-        r"(?i)(sessdata|bili_jct|csrf|token|cookie|dedeuserid)\s*[=:]\s*[^\s,;]+",
-        r"\1=***",
-        text,
-    )
-    return text[:120]
 
 
 def classify_error(exc) -> str:

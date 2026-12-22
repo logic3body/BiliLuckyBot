@@ -10,6 +10,7 @@ from bilibili_api import Credential
 
 from .bili_client import BiliClient, BiliStopTaskError
 from .config_loader import load_config
+from .redact import sanitize_error
 from .utils import serverchan_push, log_winning, load_notified_winnings, add_notified_winning
 
 LOTTERY_KEYWORDS = ["恭喜", "中奖", "获奖", "抽中"]
@@ -124,7 +125,7 @@ async def check_lottery_winning(
     except BiliStopTaskError:
         raise
     except Exception as e:
-        print(f"获取通知失败: {e}")
+        print(f"获取通知失败: {sanitize_error(e)}")
         raise
 
     return results

@@ -7,6 +7,7 @@ import pathlib
 from datetime import datetime
 
 from .paths import JOB_RUNS_FILE
+from .redact import sanitize_error
 from .utils import atomic_write_json, serverchan_push
 
 MAX_JOB_RUNS = 100
@@ -79,7 +80,7 @@ def notify_job_failure(
 
         user_config = load_config()
     except Exception as exc:
-        print(f"加载配置失败，无法推送任务告警: {exc}")
+        print(f"加载配置失败，无法推送任务告警: {sanitize_error(exc)}")
         return False
 
     sckey = getattr(user_config, "SERVERCHAN_SCKEY", "") or ""

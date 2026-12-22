@@ -48,6 +48,7 @@ from bilibili_lottery.locking import AlreadyRunningError, run_lock
 from bilibili_lottery.maintenance import cmd_maintenance
 from bilibili_lottery.migrate import cmd_migrate
 from bilibili_lottery.paths import CLASSIFIED_DIR, LATEST_FILE
+from bilibili_lottery.redact import sanitize_error
 from bilibili_lottery.status import cmd_status
 from bilibili_lottery.state import (
     DISCOVERED_STATUS_CANDIDATE,
@@ -273,7 +274,7 @@ async def cmd_run():
             except BiliStopTaskError:
                 raise
             except Exception as e:
-                print(f"处理失败: {e}")
+                print(f"处理失败: {sanitize_error(e)}")
                 log_action("process_forward", dyn_id, 0, "failed", str(e))
                 store.mark_failed(
                     dyn_id, str(e), action="forward",
@@ -322,7 +323,7 @@ async def cmd_run():
             except BiliStopTaskError:
                 raise
             except Exception as e:
-                print(f"处理失败: {e}")
+                print(f"处理失败: {sanitize_error(e)}")
                 log_action("process_interact", dyn_id, 0, "failed", str(e))
                 store.mark_failed(
                     dyn_id, str(e), action="interact",
@@ -392,7 +393,7 @@ async def cmd_forward():
         except BiliStopTaskError:
             raise
         except Exception as e:
-            print(f"失败: {e}")
+            print(f"失败: {sanitize_error(e)}")
             store.mark_failed(
                 dyn_id, str(e), action="forward",
                 author_uid=author_uid, url=url
@@ -453,7 +454,7 @@ async def cmd_interact():
         except BiliStopTaskError:
             raise
         except Exception as e:
-            print(f"失败: {e}")
+            print(f"失败: {sanitize_error(e)}")
             store.mark_failed(
                 dyn_id, str(e), action="interact",
                 author_uid=author_uid, url=url
@@ -649,7 +650,7 @@ async def cmd_discover():
     except BiliStopTaskError:
         raise
     except Exception as e:
-        print(f"获取当前账号信息失败，继续发现: {e}")
+        print(f"获取当前账号信息失败，继续发现: {sanitize_error(e)}")
 
     keywords = getattr(
         user_config,
@@ -746,10 +747,10 @@ def main():
             try:
                 mark_session_missed(session_id, "run_lock")
             except Exception as mark_exc:
-                print(f"标记会话 missed 失败: {mark_exc}")
+                print(f"标记会话 missed 失败: {sanitize_error(mark_exc)}")
         return 1
     except BiliStopTaskError as e:
-        print(f"任务已停止: {e}")
+        print(f"任务已停止: {sanitize_error(e)}")
         return 1
 
 

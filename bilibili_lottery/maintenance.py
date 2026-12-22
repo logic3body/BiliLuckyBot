@@ -6,6 +6,7 @@ import pathlib
 import sqlite3
 
 from .paths import BEHAVIOR_DB_FILE, STATE_DB_FILE
+from .redact import sanitize_error
 from .utils import clean_old_logs
 
 
@@ -65,7 +66,7 @@ def cmd_maintenance() -> int:
         try:
             result = maintain_sqlite(path)
         except sqlite3.Error as exc:
-            print(f"数据库压缩失败 {path}: {exc}")
+            print(f"数据库压缩失败 {path}: {sanitize_error(exc)}")
             continue
         if result["skipped"]:
             print(f"数据库压缩跳过: {path} 不存在")

@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from bilibili_lottery.redact import sanitize_error
+
 PROJECT_ROOT = Path(__file__).resolve().parent
 FETCH_SCRIPT = PROJECT_ROOT / "fetch.py"
 BEHAVIOR_SESSION_TIMEOUT = 1800
@@ -170,7 +172,7 @@ def execute_behavior_session(session_id: int) -> int:
         )
         code = 124
     except Exception as exc:
-        print(f"[调度器] 启动任务 account-behavior 失败: {exc}", flush=True)
+        print(f"[调度器] 启动任务 account-behavior 失败: {sanitize_error(exc)}", flush=True)
         code = 1
     elapsed = time.monotonic() - started
     print(
@@ -223,7 +225,7 @@ def execute_job(job: ScheduledJob) -> int:
         )
         code = 124
     except Exception as exc:
-        print(f"[调度器] 启动任务 {job.name} 失败: {exc}", flush=True)
+        print(f"[调度器] 启动任务 {job.name} 失败: {sanitize_error(exc)}", flush=True)
         code = 1
     elapsed = time.monotonic() - started
     print(
@@ -310,7 +312,7 @@ def run_scheduler(
                                 job.args,
                             )
                         except Exception as exc:
-                            print(f"[调度器] 记录任务 {job.name} 运行状态失败: {exc}", flush=True)
+                            print(f"[调度器] 记录任务 {job.name} 运行状态失败: {sanitize_error(exc)}", flush=True)
                     if code != 0 and notify_job_failure_fn is not None:
                         try:
                             duration = max(
@@ -318,7 +320,7 @@ def run_scheduler(
                             )
                             notify_job_failure_fn(job.name, code, duration)
                         except Exception as exc:
-                            print(f"[调度器] 推送任务 {job.name} 失败告警失败: {exc}", flush=True)
+                            print(f"[调度器] 推送任务 {job.name} 失败告警失败: {sanitize_error(exc)}", flush=True)
                     next_runs[job.name] = next_run_for(job, now_fn())
                 continue
 

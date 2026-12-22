@@ -10,6 +10,7 @@ from .bili_client import BiliClient, BiliStopTaskError
 from .config_loader import load_config
 from .participant import delete_dynamic
 from .paths import CLEAN_CHECKPOINT_FILE
+from .redact import sanitize_error
 from .sources import fetch_own_dynamics
 from .utils import atomic_write_json, ensure_credential
 
@@ -21,7 +22,7 @@ def _load_clean_checkpoint(path: Path, uid: int):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"读取清理断点失败，将重新扫描: {exc}")
+        print(f"读取清理断点失败，将重新扫描: {sanitize_error(exc)}")
         return None
     if not isinstance(data, dict) or str(data.get("uid")) != str(uid):
         print("清理断点与当前账号不匹配，将重新扫描")
@@ -105,7 +106,7 @@ async def cmd_clean(
         except BiliStopTaskError:
             raise
         except Exception as e:
-            print(f"获取旧{kind}失败: {e}")
+            print(f"获取旧{kind}失败: {sanitize_error(e)}")
             return 1
         if not pending:
             print(f"没有找到 {days} 天前的旧{kind}")
@@ -165,7 +166,7 @@ async def cmd_clean(
                 print("中断")
                 raise
             except Exception as e:
-                print(f"失败: {e}")
+                print(f"失败: {sanitize_error(e)}")
                 failed = True
                 total_fail += 1
                 break

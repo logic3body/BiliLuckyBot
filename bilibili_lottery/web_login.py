@@ -6,6 +6,7 @@ from aiohttp import web
 from bilibili_api.login_v2 import QrCodeLoginEvents
 
 from .qr_login import QrLoginSession
+from .redact import sanitize_error
 from .utils import credential_to_dict, save_credential
 
 STATE_WAITING = "waiting"
@@ -214,7 +215,7 @@ class WebLoginSession:
                 self._qr = None
                 self._qr_png = None
                 self._state = STATE_ERROR
-                self._message = f"生成二维码失败: {exc}"
+                self._message = f"生成二维码失败: {sanitize_error(exc)}"
                 raise
             self._state = STATE_WAITING
             self._message = "请使用哔哩哔哩 App 扫描二维码"
@@ -234,7 +235,7 @@ class WebLoginSession:
                 event = await self._qr.check_state()
             except Exception as exc:
                 self._state = STATE_ERROR
-                self._message = f"获取登录状态失败: {exc}"
+                self._message = f"获取登录状态失败: {sanitize_error(exc)}"
                 return self.snapshot()
 
             if event == QrCodeLoginEvents.DONE:
@@ -243,7 +244,7 @@ class WebLoginSession:
                     self._credential_saver(cred)
                 except Exception as exc:
                     self._state = STATE_ERROR
-                    self._message = f"保存凭证失败: {exc}"
+                    self._message = f"保存凭证失败: {sanitize_error(exc)}"
                     return self.snapshot()
                 self._state = STATE_SUCCESS
                 if getattr(cred, "ac_time_value", ""):
@@ -327,7 +328,7 @@ async def run_server(port: int = 8765, open_browser: bool = True) -> int:
         await site.start()
     except OSError as exc:
         await runner.cleanup()
-        print(f"启动失败（端口 {port} 可能被占用）: {exc}")
+        print(f"启动失败（端口 {port} 可能被占用）: {sanitize_error(exc)}")
         print(f"可尝试更换端口: uv run python web_login.py --port {port + 1}")
         return 1
 
@@ -336,7 +337,7 @@ async def run_server(port: int = 8765, open_browser: bool = True) -> int:
     try:
         await session.refresh()
     except Exception as exc:
-        print(f"生成二维码失败: {exc}")
+        print(f"生成二维码失败: {sanitize_error(exc)}")
         print("可在页面中点击“刷新二维码”重试")
 
     if open_browser:

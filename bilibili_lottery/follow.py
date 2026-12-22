@@ -7,6 +7,7 @@ from .bili_client import BiliClient, BiliStopTaskError
 from .config_loader import load_config
 from .parser import parse_forward_requirements
 from .participant import participate_forward_lottery
+from .redact import sanitize_error
 from .sources import FollowFeedSource
 from .state import StateStore
 from .utils import COMMENT_PRESETS, ensure_credential, log_action
@@ -90,7 +91,7 @@ async def cmd_follow():
         except BiliStopTaskError:
             raise
         except Exception as e:
-            print(f"  处理失败: {e}")
+            print(f"  处理失败: {sanitize_error(e)}")
             log_action("process_follow", dyn_id, c.author_uid, "failed", str(e))
             store.mark_failed(
                 dyn_id, str(e), action="follow",

@@ -16,6 +16,7 @@ from collections import defaultdict
 
 from bilibili_lottery.bili_client import BiliClient, BiliStopTaskError
 from bilibili_lottery.participant import delete_dynamic
+from bilibili_lottery.redact import sanitize_error
 from bilibili_lottery.sources import fetch_own_dynamics
 from bilibili_lottery.utils import ensure_credential
 
@@ -94,7 +95,7 @@ async def delete_duplicates(dynamic_ids: list[str], cred, confirm: bool) -> int:
             except BiliStopTaskError:
                 raise
             except Exception as exc:
-                print(f"[{i}/{len(batch)}] 删除 {dyn_id} 失败: {exc}")
+                print(f"[{i}/{len(batch)}] 删除 {dyn_id} 失败: {sanitize_error(exc)}")
                 failed += 1
                 print("本批出现失败，停止后续删除；稍后可重新运行继续清理。")
                 print(f"完成: 成功 {success}, 失败 {failed}, 共 {total} 条")
@@ -135,7 +136,7 @@ async def main(argv=None) -> int:
         to_delete = await collect_duplicate_targets(uid, client, days=args.days)
         failed = await delete_duplicates(to_delete, cred, confirm=args.confirm)
     except BiliStopTaskError as exc:
-        print(f"任务已停止: {exc}")
+        print(f"任务已停止: {sanitize_error(exc)}")
         return 1
     return 1 if failed else 0
 

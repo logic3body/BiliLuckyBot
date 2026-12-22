@@ -162,6 +162,30 @@ GitHub Actions 会在 push 和 pull request 时自动运行同样的测试与覆
 - `BILI_CREDENTIAL_JSON`：直接提供凭证 JSON 字符串；启用后不会把刷新后的凭证写回磁盘，仅在当前进程有效。
 - `fetch.py status` 会检查凭证文件权限，权限过宽时提示执行 `chmod 600 credential.json`。
 
+`./deploy.sh` 会把 `data/` 权限收紧为 `700`，并把 `data/config.py`、`data/credential.json` 调整为 `600`。程序不会把 Cookie 发送给 Bilibili 以外的服务；Server 酱推送内容不包含凭证。异常日志与状态库中的错误信息会先脱敏再输出或保存。
+
+#### 防止误提交凭据
+
+仓库提供本地 pre-commit 钩子和 CI 检查，用于拦截常见的 Cookie、Server 酱密钥及运行数据文件误提交。安装本地钩子：
+
+```bash
+bash scripts/install_hooks.sh
+```
+
+也可以在提交前手动检查全部已跟踪文件：
+
+```bash
+uv run python -m bilibili_lottery.secret_guard --tracked
+```
+
+真实 `config.py`、`credential.json`、`data/`、SQLite 数据库和日志已被 `.gitignore` 忽略。`.env`、`.env.*`（`.env.example` 除外）和 `*.log` 也会被忽略。不要为了“方便”使用 `git add -f` 强制添加这些文件。
+
+如果曾经误提交或误推送密钥：
+
+1. 立即重新扫码登录使旧 Cookie 失效，并在 Server 酱后台重置 `SERVERCHAN_SCKEY`。
+2. 仅在新提交中删除文件不够，旧提交历史仍可被读取；需要使用 `git filter-repo` 等工具清理历史后强制推送，并通知协作者重新克隆。
+3. 本地钩子只覆盖常见误操作，提交前仍应检查 `git diff --cached`；CI 只能在推送后发现问题。
+
 ## 配置说明
 
 完整配置项见 `config.py.example`。常用项：

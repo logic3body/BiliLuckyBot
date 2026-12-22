@@ -8,6 +8,7 @@ import random
 from bilibili_api import Credential
 
 from .bili_client import BiliClient, BiliStopTaskError
+from .redact import sanitize_error
 from .utils import log_action
 
 
@@ -117,7 +118,7 @@ async def participate_forward_lottery(
             except BiliStopTaskError:
                 raise
             except Exception as e:
-                print(f"关注失败: {e}")
+                print(f"关注失败: {sanitize_error(e)}")
                 results["follow"] = False
             else:
                 print(f"关注完成")
@@ -137,7 +138,7 @@ async def participate_forward_lottery(
             except BiliStopTaskError:
                 raise
             except Exception as e:
-                print(f"转发失败: {e}")
+                print(f"转发失败: {sanitize_error(e)}")
                 results["repost"] = False
             else:
                 print(f"转发完成")
@@ -157,7 +158,7 @@ async def participate_forward_lottery(
             except BiliStopTaskError:
                 raise
             except Exception as e:
-                print(f"评论失败: {e}")
+                print(f"评论失败: {sanitize_error(e)}")
                 results["comment"] = False
             else:
                 print(f"评论完成")
@@ -177,7 +178,7 @@ async def participate_forward_lottery(
             except BiliStopTaskError:
                 raise
             except Exception as e:
-                print(f"点赞失败: {e}")
+                print(f"点赞失败: {sanitize_error(e)}")
                 results["like"] = False
             else:
                 print(f"点赞完成")
@@ -282,7 +283,7 @@ async def random_interact_hot(dynamic_id: str, credential: Credential, actions: 
         except BiliStopTaskError:
             raise
         except Exception as e:
-            print(f"  点赞失败: {e}")
+            print(f"  点赞失败: {sanitize_error(e)}")
             results["like"] = False
 
     if "comment" in selected_actions:
@@ -295,7 +296,7 @@ async def random_interact_hot(dynamic_id: str, credential: Credential, actions: 
         except BiliStopTaskError:
             raise
         except Exception as e:
-            print(f"  评论失败: {e}")
+            print(f"  评论失败: {sanitize_error(e)}")
             results["comment"] = False
 
     if "repost" in selected_actions:
@@ -306,7 +307,7 @@ async def random_interact_hot(dynamic_id: str, credential: Credential, actions: 
         except BiliStopTaskError:
             raise
         except Exception as e:
-            print(f"  转发失败: {e}")
+            print(f"  转发失败: {sanitize_error(e)}")
             results["repost"] = False
 
     return results

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from .bili_client import BiliClient
 from .classifier import classify_dynamics
 from .parser import extract_dynamic_id, extract_opus_links
+from .redact import sanitize_error
 from .sources import extract_author_from_feed_item
 from .state import StateStore
 
@@ -149,7 +150,7 @@ async def discover_from_user_search(
                     page_size=page_size,
                 )
             except Exception as e:
-                print(f"搜索用户失败（{keyword}）: {e}")
+                print(f"搜索用户失败（{keyword}）: {sanitize_error(e)}")
                 break
 
             users = result.get("result") if isinstance(result, dict) else None
@@ -205,7 +206,7 @@ async def discover_sources(
         )
         summary.add(follow_summary)
     except Exception as e:
-        print(f"扫描关注流失败: {e}")
+        print(f"扫描关注流失败: {sanitize_error(e)}")
 
     if keywords:
         search_summary = await discover_from_user_search(

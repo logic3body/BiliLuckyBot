@@ -22,5 +22,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      - name: Check for committed credentials
+        run: uv run python -m bilibili_lottery.secret_guard --tracked
+
       - name: Run tests with coverage
         run: uv run pytest --cov=bilibili_lottery --cov-report=term-missing

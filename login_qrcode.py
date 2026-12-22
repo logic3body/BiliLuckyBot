@@ -17,6 +17,7 @@ from bilibili_api.login_v2 import QrCodeLoginEvents
 
 from bilibili_lottery.paths import DATA_ROOT
 from bilibili_lottery.qr_login import QrLoginSession
+from bilibili_lottery.redact import sanitize_error
 from bilibili_lottery.utils import credential_to_dict, save_credential
 
 QR_CODE_FILE = DATA_ROOT / "qrcode.png"
@@ -49,7 +50,7 @@ async def main():
         try:
             status = await qr.check_state()
         except Exception as e:
-            print(f"\n登录失败: {e}")
+            print(f"\n登录失败: {sanitize_error(e)}")
             print("正在重新生成二维码...")
             try:
                 await qr.generate_qrcode()
@@ -58,7 +59,7 @@ async def main():
                 if new_url:
                     print(f"新链接: {new_url}")
             except Exception as gen_err:
-                print(f"重新生成二维码失败: {gen_err}")
+                print(f"重新生成二维码失败: {sanitize_error(gen_err)}")
                 await asyncio.sleep(3)
             last_event = None
             continue

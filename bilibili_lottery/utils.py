@@ -17,6 +17,7 @@ from .paths import (
     NOTIFIED_WINNINGS_FILE,
     PARTICIPATED_FILE,
 )
+from .redact import sanitize_error, sanitize_text
 
 COMMENT_PRESETS = [
     "参与！",
@@ -101,7 +102,7 @@ def log_action(action: str, dyn_id: str, uid: int = None, result: str = "success
     if uid:
         log_entry["uid"] = str(uid)
     if reason:
-        log_entry["reason"] = reason
+        log_entry["reason"] = sanitize_text(reason, limit=300)
     if extra:
         log_entry["extra"] = extra
 
@@ -310,7 +311,7 @@ async def ensure_credential(cred=None):
                 save_credential(credential_to_dict(cred))
                 print("✅ Cookie 刷新成功！")
             except Exception as e:
-                print(f"❌ Cookie 自动刷新失败: {e}")
+                print(f"❌ Cookie 自动刷新失败: {sanitize_error(e)}")
                 print("   请运行 python login_qrcode.py 重新登录")
         else:
             print("⚠ Cookie 已失效且缺少 ac_time_value，无法自动刷新")
@@ -358,5 +359,5 @@ def serverchan_push(sckey: str, title: str, content: str) -> bool:
             return result.get("errno", 0) == 0 or result.get("code", 0) == 0
 
     except Exception as e:
-        print(f"Server酱推送失败: {e}")
+        print(f"Server酱推送失败: {sanitize_error(e)}")
         return False

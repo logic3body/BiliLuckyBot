@@ -17,6 +17,7 @@ from .paths import (
     PARTICIPATED_FILE,
     STATE_DB_FILE,
 )
+from .redact import sanitize_error
 from .state import StateStore
 
 
@@ -28,7 +29,7 @@ def _credential_section() -> None:
         try:
             data = json.loads(env_json)
         except json.JSONDecodeError as exc:
-            print(f"警告: BILI_CREDENTIAL_JSON 无法解析: {exc}")
+            print(f"警告: BILI_CREDENTIAL_JSON 无法解析: {sanitize_error(exc)}")
             return
         if isinstance(data, dict) and data.get("ac_time_value"):
             print("自动刷新: 可用（包含 refresh 令牌）")
@@ -52,7 +53,7 @@ def _credential_section() -> None:
         with open(CREDENTIAL_FILE, encoding="utf-8") as f:
             data = json.load(f)
     except (json.JSONDecodeError, OSError) as exc:
-        print(f"警告: 凭证文件无法解析: {exc}")
+        print(f"警告: 凭证文件无法解析: {sanitize_error(exc)}")
         return
 
     if data.get("ac_time_value"):
@@ -73,7 +74,7 @@ def _config_section() -> None:
     try:
         user_config = load_config()
     except Exception as exc:
-        print(f"警告: 配置加载失败: {exc}")
+        print(f"警告: 配置加载失败: {sanitize_error(exc)}")
         return
     sckey = getattr(user_config, "SERVERCHAN_SCKEY", "") or ""
     print(f"Server酱推送: {'已配置' if sckey else '未配置'}")

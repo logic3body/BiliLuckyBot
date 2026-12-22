@@ -18,6 +18,7 @@ from .normalize import (
     get_publish_timestamp as _get_publish_timestamp,
 )
 from .parser import extract_dynamic_id, extract_opus_links
+from .redact import sanitize_error
 from .utils import load_crawled_ids, save_crawled_ids
 
 LOTTERY_DETECT_KEYWORDS = [
@@ -163,7 +164,7 @@ async def fetch_up_dynamics(
             seen_ids.add(dyn_id)
             await asyncio.sleep(random.uniform(1.0, 2.0))
         except Exception as e:
-            print(f"获取动态详情失败: {e}")
+            print(f"获取动态详情失败: {sanitize_error(e)}")
             continue
 
     if new_ids:
@@ -535,7 +536,7 @@ class TargetAccountSource:
                     except Exception as e:
                         print(
                             f"获取图文正文链接失败 UID {self.uid} "
-                            f"动态 {origin_id}: {e}"
+                            f"动态 {origin_id}: {sanitize_error(e)}"
                         )
                 else:
                     links = _merge_content_links(links)
