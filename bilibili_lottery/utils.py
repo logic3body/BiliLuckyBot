@@ -67,14 +67,17 @@ def get_today_log_file():
     return LOGS_DIR / f"{today}.log"
 
 
-def clean_old_logs():
-    """清理超过 7 天的日志文件"""
+def clean_old_logs() -> int:
+    """清理超过 7 天的日志文件，返回删除数量"""
     cutoff = datetime.now() - timedelta(days=MAX_LOG_DAYS)
+    removed = 0
     for log_file in LOGS_DIR.glob("*.log"):
         if log_file.is_file():
             mtime = datetime.fromtimestamp(log_file.stat().st_mtime)
             if mtime < cutoff:
                 log_file.unlink()
+                removed += 1
+    return removed
 
 
 def log_action(action: str, dyn_id: str, uid: int = None, result: str = "success", reason: str = None, extra: dict = None):
@@ -215,7 +218,16 @@ CREDENTIAL_FILE = CREDENTIAL_PATH
 
 
 def load_credential() -> dict:
-    """加载凭证，优先 credential.json，回退到 config.py"""
+    """加载凭证，优先环境变量，其次 credential.json，回退到 config.py"""
+    raw = os.environ.get("BILI_CREDENTIAL_JSON")
+    if raw:
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("BILI_CREDENTIAL_JSON 不是合法的 JSON") from exc
+        if not isinstance(data, dict):
+            raise ValueError("BILI_CREDENTIAL_JSON 必须是 JSON 对象")
+        return data
     if CREDENTIAL_FILE.exists():
         try:
             with open(CREDENTIAL_FILE) as f:
@@ -226,9 +238,21 @@ def load_credential() -> dict:
     return dict(load_config().CREDENTIAL)
 
 
-def save_credential(cred_data: dict, path: pathlib.Path = CREDENTIAL_FILE):
-    """保存凭证到 credential.json（原子写入，权限 0600）"""
-    atomic_write_json(path, cred_data, mode=0o600)
+def save_credential(cred_data: dict, path: pathlib.Path | None = None):
+    """保存凭证到 credential.json（原子写入，权限 0600）
+
+    path 为 None 且通过 BILI_CREDENTIAL_JSON 注入凭证时，不写回磁盘，
+    避免把用户刻意放在环境变量里的密钥意外落盘。
+    """
+    if path is None and os.environ.get("BILI_CREDENTIAL_JSON"):
+        print(
+            "使用 BILI_CREDENTIAL_JSON 注入凭证，已跳过写回文件；"
+            "刷新后的凭证仅在当前进程有效"
+        )
+        return None
+    target = pathlib.Path(path) if path is not None else CREDENTIAL_FILE
+    atomic_write_json(target, cred_data, mode=0o600)
+    return target
 
 
 def credential_to_dict(cred) -> dict:

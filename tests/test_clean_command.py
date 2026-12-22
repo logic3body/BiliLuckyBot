@@ -42,8 +42,8 @@ class CleanCommandTests(unittest.IsolatedAsyncioTestCase):
             patch("bilibili_lottery.clean.asyncio.sleep", new=AsyncMock()),
             redirect_stdout(io.StringIO()),
         ):
-            await cmd_clean(**kwargs)
-        return client
+            result = await cmd_clean(**kwargs)
+        return result
 
     async def test_scans_once_and_deletes_all_in_batches(self):
         fetch = AsyncMock(
@@ -56,7 +56,7 @@ class CleanCommandTests(unittest.IsolatedAsyncioTestCase):
         )
         delete = AsyncMock(return_value=True)
 
-        await self._run_clean(
+        result = await self._run_clean(
             fetch,
             delete,
             days=90,
@@ -65,6 +65,7 @@ class CleanCommandTests(unittest.IsolatedAsyncioTestCase):
             limit=2,
         )
 
+        self.assertEqual(result, 0)
         self.assertEqual(fetch.await_count, 1)
         self.assertEqual(fetch.await_args.args[0], 777)
         self.assertEqual(fetch.await_args.kwargs["days"], 90)
@@ -87,7 +88,7 @@ class CleanCommandTests(unittest.IsolatedAsyncioTestCase):
         )
         delete = AsyncMock(side_effect=[True, RuntimeError("boom")])
 
-        await self._run_clean(
+        result = await self._run_clean(
             fetch,
             delete,
             days=90,
@@ -96,6 +97,7 @@ class CleanCommandTests(unittest.IsolatedAsyncioTestCase):
             limit=2,
         )
 
+        self.assertEqual(result, 1)
         self.assertEqual(fetch.await_count, 1)
         self.assertEqual(delete.await_count, 2)
         saved = json.loads(self.checkpoint.read_text(encoding="utf-8"))
@@ -107,7 +109,7 @@ class CleanCommandTests(unittest.IsolatedAsyncioTestCase):
         fetch_on_resume = AsyncMock(side_effect=AssertionError("不应重新扫描"))
         delete_on_resume = AsyncMock(return_value=True)
 
-        await self._run_clean(
+        resume_result = await self._run_clean(
             fetch_on_resume,
             delete_on_resume,
             days=90,
@@ -116,6 +118,7 @@ class CleanCommandTests(unittest.IsolatedAsyncioTestCase):
             limit=2,
         )
 
+        self.assertEqual(resume_result, 0)
         fetch_on_resume.assert_not_awaited()
         self.assertEqual(
             [call.args[0] for call in delete_on_resume.await_args_list],
@@ -128,7 +131,7 @@ class CleanCommandTests(unittest.IsolatedAsyncioTestCase):
         delete = AsyncMock(return_value=True)
 
         with patch("builtins.input", side_effect=EOFError):
-            await self._run_clean(
+            result = await self._run_clean(
                 fetch,
                 delete,
                 days=90,
@@ -137,6 +140,7 @@ class CleanCommandTests(unittest.IsolatedAsyncioTestCase):
                 limit=50,
             )
 
+        self.assertEqual(result, 1)
         self.assertEqual(fetch.await_count, 1)
         delete.assert_not_awaited()
         self.assertFalse(self.checkpoint.exists())

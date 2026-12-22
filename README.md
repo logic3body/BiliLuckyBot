@@ -62,13 +62,15 @@ docker compose exec lottery python login_qrcode.py
 | `check-lottery` | 每天 09:00、21:00 | 检测中奖通知并推送 |
 | `follow` | 每天 12:00 | 扫描关注流中的抽奖并参与 |
 | `clean` | 每月 1 日 03:00 | 分批清理 90 天前的旧转发，每批 50 条直到清完 |
+| `maintenance` | 每月 1 日 04:00 | 清理旧日志、行为库过期明细并压缩 SQLite 数据库 |
 
 账号行为模拟不再使用固定时间任务，而是每天在 08:00–23:30 内动态安排 2–4 次、每次约 8–20 分钟的会话，并避开固定抽奖任务前后 25 分钟；固定抽奖任务始终优先执行。
 
 推送依赖 `SERVERCHAN_SCKEY`：
 
-- `check-lottery` 检测到新的中奖通知后通过 Server 酱推送，已推送的不会重复推送。
+- `check-lottery` 检测到新的中奖通知后通过 Server 酱推送，已推送的不会重复推送；通知匹配会排除“未中奖”等否定表达，并要求弱关键词带上抽奖上下文。
 - `check-cookie` 在 Cookie 失效时通过 Server 酱提醒重新扫码。
+- 定时任务以非零退出码结束时，会通过 Server 酱推送失败告警（需配置 `SERVERCHAN_SCKEY`）。
 
 如果不需要关注流或清理任务，可以在 `deploy.sh` 前设置环境变量：
 
@@ -117,6 +119,7 @@ data/
 ├── credential.json      # 登录凭证（自动刷新）
 ├── state.db             # 参与状态、游标、已发现来源
 ├── behavior.db          # 行为计划、画像、内容池、动作幂等与熔断
+├── job_runs.json        # 最近定时任务运行记录（供 status 查看）
 ├── clean_checkpoint.json # 旧动态清理断点（清理完成后自动删除）
 ├── dynamics/            # 动态缓存和分类结果
 ├── logs/                # 每日操作日志（保留 7 天）
@@ -137,7 +140,27 @@ uv run python login_qrcode.py
 uv run python fetch.py run
 ```
 
-本地运行时数据默认保存在项目根目录；也可以通过 `BILI_LOTTERY_DATA_DIR` 指定数据目录（Docker 部署使用 `/app/data`）。
+本地运行时数据默认保存在项目根目录；如果项目下存在 `data/config.py`（Docker 部署目录），会自动使用 `data/`。也可以通过 `BILI_LOTTERY_DATA_DIR` 显式指定数据目录（Docker 部署使用 `/app/data`）。
+
+### 测试
+
+开发依赖（pytest、pytest-cov）通过 `pyproject.toml` 的 dev 分组管理：
+
+```bash
+uv sync
+uv run pytest
+uv run pytest --cov=bilibili_lottery --cov-report=term-missing
+```
+
+GitHub Actions 会在 push 和 pull request 时自动运行同样的测试与覆盖率统计。
+
+### 凭证注入与安全
+
+除了 `credential.json`，还支持以下环境变量：
+
+- `BILI_CREDENTIAL_FILE`：指定凭证文件路径（建议放在仓库目录之外）。
+- `BILI_CREDENTIAL_JSON`：直接提供凭证 JSON 字符串；启用后不会把刷新后的凭证写回磁盘，仅在当前进程有效。
+- `fetch.py status` 会检查凭证文件权限，权限过宽时提示执行 `chmod 600 credential.json`。
 
 ## 配置说明
 
@@ -175,6 +198,7 @@ EXCLUDE_UIDS = []
 - `BEHAVIOR_EXCLUDE_KEYWORDS` / `BEHAVIOR_EXCLUDE_UPS`：额外排除内容与作者。
 - `BEHAVIOR_ACTIONS`：允许动作集合，默认 `like`、`coin`、`favorite`、`comment`、`repost`、`follow`。
 - `BEHAVIOR_DAILY_LIMITS`：下调每日上限，只能低于默认值，`0` 可关闭动作；`coin` 按硬币枚数计。
+- `BEHAVIOR_REPOST_DAILY`：每天固定转发几条非抽奖动态，默认 `2`，不能超过 `BEHAVIOR_DAILY_LIMITS["repost"]`。
 - `BEHAVIOR_MIN_COIN_RESERVE`：投币后保留的最低硬币数，默认 `10`。
 - `BEHAVIOR_WATCH_HISTORY`：是否上报观看进度，默认 `True`。
 
@@ -199,6 +223,16 @@ python fetch.py check-lottery
 
 # 检查 Cookie 有效性
 python fetch.py check-cookie
+
+# 查看配置、凭证安全、抽奖状态、最近任务与下次计划（离线，不受运行锁阻塞）
+python fetch.py status
+
+# 迁移旧版 participated.json / crawled_ids.json 到 state.db（先预览，确认后归档旧文件）
+python fetch.py migrate
+python fetch.py migrate --confirm
+
+# 清理旧日志、行为库过期明细并压缩 SQLite 数据库
+python fetch.py maintenance
 
 # 扫描关注流并参与
 python fetch.py follow
@@ -265,4 +299,5 @@ python fetch.py sources ignore <uid>
 - 行为模拟产生的 `behavior.db`、日志和预览不会输出 Cookie/Token；预览与 `BILI_BEHAVIOR_DRY_RUN=1` 不调用写接口。
 - 建议保持合理的任务间隔，避免频繁写操作触发风控；遇到风控或登录失效请先处理后再恢复运行。旧动态清理中断后会保留 `clean_checkpoint.json`，同账号重新运行相同清理命令会直接续删剩余条目而不再重新扫描。
 - Cookie 约 30 天有效；`credential.json` 包含刷新令牌时会自动续期，失效时按推送提醒重新扫码。
+- `participated.json` 和 `crawled_ids.json` 是旧版状态文件；程序会自动导入 `state.db`，建议运行一次 `python fetch.py migrate --confirm` 归档旧文件，避免长期保留双份状态。
 - 首次更换运行环境后，建议先手动执行 `docker compose exec lottery python fetch.py check-cookie` 验证登录状态。

@@ -92,6 +92,34 @@ class DeploymentPathsTests(unittest.TestCase):
                 ["123456", str(config_path)],
             )
 
+    def test_default_data_root_prefers_existing_data_dir(self):
+        from bilibili_lottery.paths import resolve_data_root
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            self.assertEqual(resolve_data_root(project, {}), project.resolve())
+            data_dir = project / "data"
+            data_dir.mkdir()
+            (data_dir / "config.py").write_text("", encoding="utf-8")
+            self.assertEqual(
+                resolve_data_root(project, {}), data_dir.resolve()
+            )
+            explicit = Path(tmp) / "custom"
+            self.assertEqual(
+                resolve_data_root(
+                    project, {"BILI_LOTTERY_DATA_DIR": str(explicit)}
+                ),
+                explicit.resolve(),
+            )
+
+    def test_compose_has_log_rotation(self):
+        compose = (PROJECT_ROOT / "docker-compose.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("logging:", compose)
+        self.assertIn('max-size: "10m"', compose)
+        self.assertIn('max-file: "3"', compose)
+
 
 if __name__ == "__main__":
     unittest.main()

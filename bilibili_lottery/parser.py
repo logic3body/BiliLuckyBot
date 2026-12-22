@@ -84,6 +84,29 @@ def parse_opus_page_links(html: str) -> list:
 
 
 _ACTION_SEP = r"[\s+＋/、]+"
+_SHORTHAND_ACTIONS = {
+    "转": "repost",
+    "卷": "repost",
+    "关": "follow",
+    "管": "follow",
+    "评": "comment",
+    "平": "comment",
+    "瓶": "comment",
+    "赞": "like",
+}
+_SHORTHAND_RUN_RE = re.compile(
+    r"[转卷](?:[\s+＋/、]*(?:转|卷|关|管|评|平|瓶|赞))+"
+)
+
+
+def _mark_shorthand_actions(text: str, requirements: dict) -> None:
+    """识别“转关评”“卷+瓶”“卷管赞平”等连写缩写"""
+    for match in _SHORTHAND_RUN_RE.finditer(text):
+        compact = re.sub(r"[\s+＋/、]+", "", match.group(0))
+        for char in compact:
+            action = _SHORTHAND_ACTIONS.get(char)
+            if action:
+                requirements[action] = True
 
 
 def _has_action_pair(text: str, char: str) -> bool:
@@ -135,6 +158,8 @@ def parse_forward_requirements(text: str, require_match: bool = False) -> dict:
     # 检测点赞
     if "点赞" in cleaned or _has_action_pair(cleaned, "赞"):
         requirements["like"] = True
+
+    _mark_shorthand_actions(cleaned, requirements)
 
     if require_match and not any(requirements.values()):
         snippet = (text or "")[:80]

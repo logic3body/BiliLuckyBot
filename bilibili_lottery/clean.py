@@ -69,13 +69,13 @@ async def cmd_clean(
     forwards_only: bool = True,
     limit: int | None = 50,
     checkpoint_file: Path | None = None,
-):
+) -> int:
     """批量清理旧动态：一次扫描收集，分批删除并保存断点"""
     try:
         load_config()
     except ModuleNotFoundError:
         print("请先创建 config.py 文件")
-        return
+        return 1
 
     cred = await ensure_credential()
     client = BiliClient(cred)
@@ -106,10 +106,10 @@ async def cmd_clean(
             raise
         except Exception as e:
             print(f"获取旧{kind}失败: {e}")
-            return
+            return 1
         if not pending:
             print(f"没有找到 {days} 天前的旧{kind}")
-            return
+            return 0
 
     pending.sort(key=lambda x: x["timestamp"])
     batch_size = limit if limit and limit > 0 else 50
@@ -131,10 +131,10 @@ async def cmd_clean(
             answer = input("确认删除？(y/N): ").strip().lower()
         except EOFError:
             print("\n未检测到交互输入，已取消删除；请使用 --confirm 直接执行。")
-            return
+            return 1
         if answer != "y":
             print("已取消")
-            return
+            return 0
 
     _save_clean_checkpoint(
         checkpoint_path, uid, days, forwards_only, pending
@@ -207,5 +207,6 @@ async def cmd_clean(
             f"\n清理中断: 成功 {total_success}, 失败 {total_fail}, "
             f"剩余 {len(remaining)} 条"
         )
-    else:
-        print(f"\n清理完成: 成功 {total_success}, 失败 {total_fail}")
+        return 1
+    print(f"\n清理完成: 成功 {total_success}, 失败 {total_fail}")
+    return 0

@@ -189,6 +189,34 @@ class ParseForwardRequirementsTests(unittest.TestCase):
             {"follow": True, "repost": False, "comment": True, "like": False},
         )
 
+    def test_contiguous_shorthand_actions(self):
+        result = parse_forward_requirements("转赞关平，揪一位限定周边")
+        self.assertEqual(
+            result,
+            {"follow": True, "repost": True, "comment": True, "like": True},
+        )
+
+    def test_slang_juander_comment(self):
+        result = parse_forward_requirements("【卷+瓶】揪2位粉丝各送实体书*1")
+        self.assertEqual(
+            result,
+            {"follow": False, "repost": True, "comment": True, "like": False},
+        )
+
+    def test_contiguous_slang_four_actions(self):
+        result = parse_forward_requirements("（此条有抽奖，卷管赞平4连揪1宝子）")
+        self.assertEqual(
+            result,
+            {"follow": True, "repost": True, "comment": True, "like": True},
+        )
+
+    def test_regular_text_does_not_match_shorthand(self):
+        result = parse_forward_requirements("相关内容请看评论区")
+        self.assertEqual(
+            result,
+            {"follow": False, "repost": False, "comment": False, "like": False},
+        )
+
     def test_empty_text(self):
         self.assertEqual(
             parse_forward_requirements(""),

@@ -1,5 +1,6 @@
 """行为写操作的条件判断、幂等预留与失败分类"""
 
+from ..sources import is_lottery_text, is_winning_announcement
 from .comments import classify_content, valid_templates
 from .errors import ApiLimitExceeded, CircuitBroken, classify_error, sanitize_error
 from .profile import parse_favorite_folders
@@ -7,7 +8,18 @@ from .timeutil import local_now
 
 ACTION_ORDER = ("like", "coin", "favorite", "comment", "follow", "repost")
 HIGH_MATCH = 0.6
-REPOST_MATCH = 0.5
+
+
+def _is_lottery_content(content: dict) -> bool:
+    """判断动态是否属于抽奖相关内容，避免行为模拟转发抽奖"""
+    text = " ".join(
+        str(content.get(key) or "")
+        for key in ("title", "description")
+    )
+    tags = content.get("tags") or []
+    if tags:
+        text = f"{text} {' '.join(str(tag) for tag in tags)}"
+    return is_lottery_text(text) or is_winning_announcement(text)
 
 
 def choose_comment(repo, rng, content: dict, now) -> str | None:
@@ -122,10 +134,10 @@ class ActionService:
             result["follow"] = min(0.03, max(0.01, 0.01 + 0.02 * match))
         if (
             is_dynamic
-            and match >= REPOST_MATCH
             and allowed("repost")
+            and not _is_lottery_content(content)
         ):
-            result["repost"] = min(0.10, max(0.04, 0.04 + 0.06 * match))
+            result["repost"] = 1.0
         return result
 
     def _eligible(
@@ -165,7 +177,7 @@ class ActionService:
             if author == self.self_uid or author in self.following_uids:
                 return False
         elif action == "repost":
-            if not (is_dynamic and match >= REPOST_MATCH):
+            if not is_dynamic or _is_lottery_content(content):
                 return False
         elif action != "like":
             return False
@@ -195,6 +207,8 @@ class ActionService:
             probability = max(0.01, min(0.04, 0.01 + 0.03 * match))
         elif action == "follow":
             probability = max(0.01, min(0.03, 0.01 + 0.02 * match))
+        elif action == "repost":
+            return True
         else:
             probability = max(0.04, min(0.10, 0.04 + 0.06 * match))
         return self.rng.random() < probability

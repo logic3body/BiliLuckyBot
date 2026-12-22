@@ -54,8 +54,30 @@ class FeedItemExtractionTests(unittest.TestCase):
     def test_is_lottery_text(self):
         self.assertTrue(is_lottery_text("关注并转发抽奖"))
         self.assertTrue(is_lottery_text("抽一位送大会员"))
+        self.assertTrue(is_lottery_text("关注并转发，明天开奖，抽一位送大会员"))
+        self.assertTrue(is_lottery_text("为纪念角色PV公开，我们将随机抽出1名幸运会长赠送该角色"))
+        self.assertTrue(is_lottery_text("转赞关平，揪一位限定周边"))
+        self.assertTrue(is_lottery_text("心动象限开售啦，转关评，揪1"))
+        self.assertTrue(is_lottery_text("互动有奖：转发动态赢周边"))
         self.assertFalse(is_lottery_text("今天天气不错"))
         self.assertFalse(is_lottery_text(""))
+
+    def test_is_lottery_text_excludes_winning_announcements(self):
+        self.assertFalse(
+            is_lottery_text(
+                "恭喜@Re--CREATORS@怀云栖梦@神秘之牛牛等10位同学中奖，"
+                "已私信通知，详情请点击抽奖查看。"
+            )
+        )
+        self.assertFalse(
+            is_lottery_text(
+                "恭喜@雾御鲨 @RuaTATA 在本次抽奖活动中，"
+                "幸运抽得【生于午夜】Steam激活码！已后台私信通知！"
+            )
+        )
+        self.assertFalse(is_lottery_text("本次抽奖活动中奖名单已公布"))
+        self.assertFalse(is_lottery_text("开奖结果如下"))
+        self.assertFalse(is_lottery_text("抽奖结果已出炉"))
 
 
 class PublishTimestampTests(unittest.TestCase):

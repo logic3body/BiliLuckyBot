@@ -5,7 +5,7 @@ import pathlib
 import sqlite3
 from datetime import datetime
 
-from .paths import PARTICIPATED_FILE, STATE_DB_FILE
+from .paths import CRAWLED_IDS_FILE, PARTICIPATED_FILE, STATE_DB_FILE
 
 STATUS_PARTICIPATED = "participated"
 STATUS_FAILED = "failed"
@@ -66,6 +66,13 @@ CREATE TABLE IF NOT EXISTS participation_actions (
 )
 """
 
+CRAWLED_IDS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS crawled_dynamic_ids (
+    dyn_id TEXT PRIMARY KEY,
+    crawled_at TEXT NOT NULL
+)
+"""
+
 DISCOVERED_STATUS_CANDIDATE = "candidate"
 DISCOVERED_STATUS_ENABLED = "enabled"
 DISCOVERED_STATUS_IGNORED = "ignored"
@@ -100,6 +107,7 @@ class StateStore:
         self._conn.execute(DISCOVERED_SCHEMA)
         self._conn.execute(DISCOVERED_EVENTS_SCHEMA)
         self._conn.execute(PARTICIPATION_ACTIONS_SCHEMA)
+        self._conn.execute(CRAWLED_IDS_SCHEMA)
         self._conn.commit()
 
     def close(self):
@@ -436,6 +444,64 @@ class StateStore:
             result.append((uid, bool(row["flat"])))
         return result
 
+    def stats(self, recent_failures: int = 5) -> dict:
+        """汇总参与状态、来源和最近失败记录，供 status 命令展示"""
+        participation = {
+            row["status"]: row["count"]
+            for row in self._conn.execute(
+                "SELECT status, COUNT(*) AS count FROM participations GROUP BY status"
+            )
+        }
+        pending_failed = self._conn.execute(
+            """
+            SELECT COUNT(*) AS count FROM participations
+            WHERE status = ? AND attempts < ?
+            """,
+            (STATUS_FAILED, self.max_attempts),
+        ).fetchone()["count"]
+        exhausted_failed = self._conn.execute(
+            """
+            SELECT COUNT(*) AS count FROM participations
+            WHERE status = ? AND attempts >= ?
+            """,
+            (STATUS_FAILED, self.max_attempts),
+        ).fetchone()["count"]
+        discovered = {
+            row["status"]: row["count"]
+            for row in self._conn.execute(
+                "SELECT status, COUNT(*) AS count FROM discovered_sources GROUP BY status"
+            )
+        }
+        cursors = self._conn.execute(
+            "SELECT COUNT(*) AS count FROM source_cursors"
+        ).fetchone()["count"]
+        last_updated = self._conn.execute(
+            "SELECT MAX(updated_at) AS value FROM participations"
+        ).fetchone()["value"]
+        failures = [
+            dict(row)
+            for row in self._conn.execute(
+                """
+                SELECT dyn_id, action, attempts, last_error, updated_at
+                FROM participations
+                WHERE status = ?
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (STATUS_FAILED, int(recent_failures)),
+            )
+        ]
+        return {
+            "participated": participation.get(STATUS_PARTICIPATED, 0),
+            "skipped": participation.get(STATUS_SKIPPED, 0),
+            "failed_pending": pending_failed,
+            "failed_exhausted": exhausted_failed,
+            "discovered": discovered,
+            "cursors": cursors,
+            "last_updated": last_updated,
+            "recent_failures": failures,
+        }
+
     def import_legacy(self, path: pathlib.Path = PARTICIPATED_FILE) -> int:
         """把旧版 participated.json 导入为已参与记录，返回导入条数
 
@@ -467,3 +533,42 @@ class StateStore:
         )
         self._conn.commit()
         return self._conn.total_changes - before
+
+    def crawled_ids(self) -> set[str]:
+        """返回已爬取过的动态 ID 集合"""
+        rows = self._conn.execute(
+            "SELECT dyn_id FROM crawled_dynamic_ids"
+        ).fetchall()
+        return {row["dyn_id"] for row in rows}
+
+    def add_crawled_ids(self, ids) -> int:
+        """记录已爬取的动态 ID，返回新增条数"""
+        now = _now()
+        values = [(str(dyn_id), now) for dyn_id in ids if dyn_id]
+        if not values:
+            return 0
+        before = self._conn.total_changes
+        self._conn.executemany(
+            """
+            INSERT OR IGNORE INTO crawled_dynamic_ids (dyn_id, crawled_at)
+            VALUES (?, ?)
+            """,
+            values,
+        )
+        self._conn.commit()
+        return self._conn.total_changes - before
+
+    def import_legacy_crawled_ids(
+        self,
+        path: pathlib.Path = CRAWLED_IDS_FILE,
+    ) -> int:
+        """把旧版 crawled_ids.json 导入状态库，返回新增条数"""
+        path = pathlib.Path(path)
+        if not path.exists():
+            return 0
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return 0
+        return self.add_crawled_ids(data.get("ids", []))

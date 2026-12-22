@@ -10,13 +10,15 @@ ACTION_KEYS: tuple[str, ...] = (
     "view", "like", "coin", "favorite", "comment", "repost", "follow"
 )
 
+DEFAULT_REPOST_DAILY = 2
+
 DEFAULT_DAILY_LIMITS = {
     "view": 40,
     "like": 12,
     "coin": 3,
     "favorite": 3,
     "comment": 2,
-    "repost": 1,
+    "repost": 3,
     "follow": 1,
 }
 
@@ -26,7 +28,7 @@ TARGET_RANGES = {
     "coin": (1, 3),
     "favorite": (1, 3),
     "comment": (0, 2),
-    "repost": (0, 1),
+    "repost": (1, 3),
     "follow": (0, 1),
 }
 
@@ -130,6 +132,7 @@ class BehaviorSettings:
     daily_limits: dict[str, int] = field(
         default_factory=lambda: dict(DEFAULT_DAILY_LIMITS)
     )
+    repost_daily: int = DEFAULT_REPOST_DAILY
     min_coin_reserve: int = 10
     watch_history: bool = True
     dry_run: bool = False
@@ -194,6 +197,14 @@ def load_settings(config=None, env=None) -> BehaviorSettings:
         0,
         _parse_int(getattr(config, "BEHAVIOR_MIN_COIN_RESERVE", 10), 10),
     )
+    repost_daily = max(
+        0,
+        _parse_int(
+            getattr(config, "BEHAVIOR_REPOST_DAILY", DEFAULT_REPOST_DAILY),
+            DEFAULT_REPOST_DAILY,
+        ),
+    )
+    repost_daily = min(repost_daily, limits["repost"])
 
     return BehaviorSettings(
         enabled=enabled,
@@ -208,6 +219,7 @@ def load_settings(config=None, env=None) -> BehaviorSettings:
         flat_forward_uids=flat_forward_uids,
         actions=actions,
         daily_limits=limits,
+        repost_daily=repost_daily,
         min_coin_reserve=reserve,
         watch_history=_parse_bool(
             getattr(config, "BEHAVIOR_WATCH_HISTORY", True), True

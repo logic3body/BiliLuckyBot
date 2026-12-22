@@ -15,6 +15,7 @@ from .utils import COMMENT_PRESETS, ensure_credential, log_action
 def _get_state() -> StateStore:
     store = StateStore()
     store.import_legacy()
+    store.import_legacy_crawled_ids()
     return store
 
 

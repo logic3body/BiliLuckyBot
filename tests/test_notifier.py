@@ -6,6 +6,7 @@ from bilibili_api import Credential
 
 from bilibili_lottery.notifier import (
     check_lottery_winning,
+    classify_winning_content,
     mark_notified_winnings,
 )
 import fetch
@@ -60,6 +61,14 @@ class NotifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["id"], 1001)
         mock_add.assert_not_called()
+
+    async def test_check_winning_propagates_api_error(self):
+        with patch(
+            "bilibili_lottery.notifier.BiliClient.get_at_notifications",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        ):
+            with self.assertRaises(RuntimeError):
+                await check_lottery_winning(self.cred)
 
     async def test_mark_notified_winnings(self):
         with patch(
@@ -144,6 +153,79 @@ class NotifierTests(unittest.IsolatedAsyncioTestCase):
 
         mock_push.assert_not_called()
         mock_mark.assert_called_once_with(self.results)
+
+
+class WinningClassifierTests(unittest.TestCase):
+    def test_strong_keyword_matches(self):
+        keyword, confidence = classify_winning_content("恭喜你中奖了，请私信地址")
+        self.assertEqual(keyword, "中奖")
+        self.assertEqual(confidence, "high")
+
+    def test_weak_keyword_requires_lottery_context(self):
+        self.assertEqual(classify_winning_content("恭喜你通过了考试"), (None, ""))
+        keyword, confidence = classify_winning_content("恭喜！抽奖结果已公布")
+        self.assertEqual(keyword, "恭喜")
+        self.assertEqual(confidence, "medium")
+
+    def test_negative_phrase_excludes_notification(self):
+        self.assertEqual(
+            classify_winning_content("很遗憾，你未中奖，下次加油"),
+            (None, ""),
+        )
+
+    def test_custom_keywords_override_defaults(self):
+        keyword, confidence = classify_winning_content(
+            "你的作品已入选优秀名单",
+            keywords=["入选", "获选"],
+        )
+        self.assertEqual(keyword, "入选")
+        self.assertEqual(confidence, "high")
+
+
+class WinningNotificationFilterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_filters_false_positives_and_keeps_real_winning(self):
+        notifications = {
+            "items": [
+                {
+                    "id": 2001,
+                    "item": {
+                        "source_content": "恭喜你通过了考试",
+                        "uri": "https://example.com/1",
+                    },
+                    "user": {"nickname": "某UP"},
+                    "at_time": 1767225600,
+                },
+                {
+                    "id": 2002,
+                    "item": {
+                        "source_content": "恭喜中奖，请私信收货地址",
+                        "uri": "https://example.com/2",
+                    },
+                    "user": {"nickname": "抽奖UP"},
+                    "at_time": 1767225600,
+                },
+            ]
+        }
+        cred = Credential(
+            sessdata="sess",
+            bili_jct="jct",
+            buvid3="b3",
+            buvid4="b4",
+        )
+        with (
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_at_notifications",
+                new=AsyncMock(return_value=notifications),
+            ),
+            patch(
+                "bilibili_lottery.notifier.load_notified_winnings",
+                return_value=set(),
+            ),
+        ):
+            results = await check_lottery_winning(cred)
+
+        self.assertEqual([item["id"] for item in results], [2002])
+        self.assertEqual(results[0]["confidence"], "high")
 
 
 if __name__ == "__main__":

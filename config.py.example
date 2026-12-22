@@ -71,7 +71,7 @@ BEHAVIOR_EXCLUDE_UPS = []
 # 允许执行的动作集合；冷启动时仅浏览与点赞
 BEHAVIOR_ACTIONS = ["like", "coin", "favorite", "comment", "repost", "follow"]
 
-# 下调每日硬上限：view=40, like=12, coin=3, favorite=3, comment=2, repost=1, follow=1
+# 下调每日硬上限：view=40, like=12, coin=3, favorite=3, comment=2, repost=3, follow=1
 # 只能低于默认值，高于默认值会被截断；设为 0 可关闭对应动作
 BEHAVIOR_DAILY_LIMITS = {
     "view": 40,
@@ -79,9 +79,12 @@ BEHAVIOR_DAILY_LIMITS = {
     "coin": 3,
     "favorite": 3,
     "comment": 2,
-    "repost": 1,
+    "repost": 3,
     "follow": 1,
 }
+
+# 每天固定转发几条非抽奖动态（默认 2，受 BEHAVIOR_DAILY_LIMITS["repost"] 限制）
+BEHAVIOR_REPOST_DAILY = 2
 
 # 投币后至少保留的硬币数量
 BEHAVIOR_MIN_COIN_RESERVE = 10

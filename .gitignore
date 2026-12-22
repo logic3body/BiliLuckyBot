@@ -20,6 +20,12 @@ notified_winnings.json
 state.db
 state.db-wal
 state.db-shm
+behavior.db
+behavior.db-wal
+behavior.db-shm
+job_runs.json
+*.imported
+*.imported-*
 .run.lock
 
 # Login artifacts
@@ -28,6 +34,12 @@ qrcode.png
 
 # Logs
 logs/
+
+# Test / coverage
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
 
 # IDE
 .vscode/

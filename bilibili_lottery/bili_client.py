@@ -37,6 +37,7 @@ DYNAMIC_API = get_api("dynamic")
 _OPUS_PAGE_TIMEOUT = aiohttp.ClientTimeout(total=20)
 RISK_CONTROL_CODES = {-352, -412}
 AUTH_ERROR_CODES = {-101, -111}
+RETRYABLE_RESPONSE_CODES = {4101133}
 AUTH_EXCEPTIONS = (
     CredentialNoAcTimeValueException,
     CredentialNoBiliJctException,
@@ -97,9 +98,11 @@ class BiliClient:
                     ) from exc
                 if isinstance(exc, ArgsException):
                     raise
-                if isinstance(exc, ResponseCodeException):
-                    raise
-                if not isinstance(exc, RETRYABLE_EXCEPTIONS):
+                retryable = isinstance(exc, RETRYABLE_EXCEPTIONS) or (
+                    isinstance(exc, ResponseCodeException)
+                    and code in RETRYABLE_RESPONSE_CODES
+                )
+                if not retryable:
                     raise
                 if attempt < retries - 1:
                     wait = base_delay * (2 ** attempt) + random.uniform(1, 2)

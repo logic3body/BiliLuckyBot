@@ -84,9 +84,12 @@ async def main():
         last_event = status.name if hasattr(status, "name") else str(status)
 
     cred = qr.get_credential()
-    save_credential(credential_to_dict(cred))
+    saved_path = save_credential(credential_to_dict(cred))
 
-    print("   凭证已保存到 credential.json")
+    if saved_path:
+        print(f"   凭证已保存到 {saved_path}")
+    else:
+        print("   凭证已生成，但未写回文件（BILI_CREDENTIAL_JSON 生效）")
     if cred.ac_time_value:
         print("   后续自动刷新，无需再次登录")
     else:

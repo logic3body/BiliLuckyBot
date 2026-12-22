@@ -100,6 +100,23 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(operation.await_count, 1)
         mock_sleep.assert_not_awaited()
 
+    async def test_transient_response_code_retried(self):
+        operation = AsyncMock(
+            side_effect=[
+                ResponseCodeException(4101133, "请求数据发生错误"),
+                {"items": [1]},
+            ]
+        )
+        with patch(
+            "bilibili_lottery.bili_client.asyncio.sleep",
+            new=AsyncMock(),
+        ) as mock_sleep:
+            result = await self.client._call("测试操作", operation)
+
+        self.assertEqual(result, {"items": [1]})
+        self.assertEqual(operation.await_count, 2)
+        mock_sleep.assert_awaited_once()
+
     async def test_business_error_not_retried(self):
         operation = AsyncMock(
             side_effect=ResponseCodeException(-400, "请求错误")

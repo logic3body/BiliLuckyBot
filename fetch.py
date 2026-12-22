@@ -45,7 +45,10 @@ from bilibili_lottery.discovery import (
     discover_sources,
 )
 from bilibili_lottery.locking import AlreadyRunningError, run_lock
+from bilibili_lottery.maintenance import cmd_maintenance
+from bilibili_lottery.migrate import cmd_migrate
 from bilibili_lottery.paths import CLASSIFIED_DIR, LATEST_FILE
+from bilibili_lottery.status import cmd_status
 from bilibili_lottery.state import (
     DISCOVERED_STATUS_CANDIDATE,
     DISCOVERED_STATUS_ENABLED,
@@ -64,9 +67,10 @@ from bilibili_lottery.utils import (
 
 
 def _get_state() -> StateStore:
-    """加载状态库并导入旧版 participated.json"""
+    """加载状态库并自动导入旧版 JSON 状态"""
     store = StateStore()
     store.import_legacy()
+    store.import_legacy_crawled_ids()
     return store
 
 
@@ -711,6 +715,9 @@ def main():
         print("  python fetch.py interact         - 处理互动抽奖")
         print("  python fetch.py check-lottery    - 检测是否中奖")
         print("  python fetch.py check-cookie     - 检查 Cookie 是否有效")
+        print("  python fetch.py status           - 查看配置、凭证、状态、任务记录与下次计划")
+        print("  python fetch.py migrate [--confirm] - 迁移旧版 JSON 状态到 state.db")
+        print("  python fetch.py maintenance      - 清理旧日志、行为库明细并压缩数据库")
         print("  python fetch.py follow          - 参与关注动态流中的抽奖")
         print("  python fetch.py random [N]       - 立即执行一次行为会话（可选浏览上限 N）")
         print("  python fetch.py behavior plan [--date YYYY-MM-DD] - 生成或查看行为计划")
@@ -727,6 +734,8 @@ def main():
         return
 
     mode = sys.argv[1]
+    if mode == "status":
+        return cmd_status() or 0
     try:
         with run_lock():
             return _dispatch(mode) or 0
@@ -761,6 +770,12 @@ def _dispatch(mode: str):
         asyncio.run(cmd_check_lottery())
     elif mode == "check-cookie":
         asyncio.run(cmd_check_cookie())
+    elif mode == "status":
+        return cmd_status()
+    elif mode == "migrate":
+        return cmd_migrate(confirm="--confirm" in sys.argv[2:])
+    elif mode == "maintenance":
+        return cmd_maintenance()
     elif mode == "follow":
         asyncio.run(cmd_follow())
     elif mode == "random":
@@ -801,7 +816,7 @@ def _dispatch(mode: str):
                 i += 1
             else:
                 i += 1
-        asyncio.run(cmd_clean(
+        return asyncio.run(cmd_clean(
             days=days,
             confirm=confirm,
             forwards_only=forwards_only,

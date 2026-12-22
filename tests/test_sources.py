@@ -407,6 +407,28 @@ class FetchFollowLotteriesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(candidates, [])
         self.assertEqual(client.calls, [("follow", None)])
 
+    async def test_excludes_winning_announcements(self):
+        client = FakeClient(
+            follow_pages=[
+                {
+                    "items": [
+                        _feed_item(
+                            "8",
+                            desc="恭喜@小明等10位同学中奖，已私信通知，详情请点击抽奖查看。",
+                            mid=80,
+                            name="UP8",
+                        ),
+                        _feed_item("9", desc="关注转发抽奖", mid=90, name="UP9"),
+                    ],
+                    "has_more": False,
+                }
+            ]
+        )
+
+        candidates = await fetch_follow_lotteries(client, limit=10)
+
+        self.assertEqual([item["dyn_id"] for item in candidates], ["9"])
+
 
 class FetchOwnDynamicsTests(unittest.IsolatedAsyncioTestCase):
     async def test_filters_by_age_and_paginates(self):

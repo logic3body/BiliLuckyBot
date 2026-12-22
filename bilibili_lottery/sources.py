@@ -24,8 +24,30 @@ LOTTERY_DETECT_KEYWORDS = [
     "抽奖", "抽送", "抽一位", "抽两位", "抽二位",
     "抽1位", "抽2位", "抽3位", "抽4位", "抽5位",
     "抽6位", "抽7位", "抽8位", "抽9位", "抽10位",
-    "抽一名", "抽两名",
+    "抽一名", "抽两名", "互动有奖",
 ]
+
+# 常见口语化抽奖表述，如“抽三个人”“随机抽出1名”“揪2位粉丝”
+LOTTERY_DETECT_PATTERNS = (
+    re.compile(
+        r"抽(?:出|取)?\s*(?:\d+|[零一二两三四五六七八九十]+)?\s*"
+        r"(?:位|人|名|个|份|台|件|宝子|粉丝)"
+    ),
+    re.compile(
+        r"揪\s*(?:\d+|[零一二两三四五六七八九十]+)?\s*"
+        r"(?:位|人|名|个|份|宝子|粉丝)"
+    ),
+    re.compile(r"揪\s*\d+"),
+)
+
+# 中奖公告/开奖结果不是可参与抽奖，避免在关注流中误参与
+WINNING_ANNOUNCEMENT_PATTERNS = (
+    re.compile(r"恭喜.{0,80}?(中奖|获奖|抽中|抽得|获得)"),
+    re.compile(r"(中奖|开奖)(名单|公告|结果|公示|通知)"),
+    re.compile(r"(中奖|获奖)名单"),
+    re.compile(r"已(开奖|公布中奖|公布开奖|私信通知|后台私信)"),
+    re.compile(r"抽奖结果(已|如下|公布|出炉|公示|揭晓)"),
+)
 
 
 def get_publish_timestamp(opus_info: dict) -> int:
@@ -55,14 +77,21 @@ def extract_author_from_feed_item(item: dict) -> tuple:
     return ("", 0)
 
 
-def is_lottery_text(text: str) -> bool:
-    """判断文字是否包含抽奖相关关键词"""
+def is_winning_announcement(text: str) -> bool:
+    """判断文字是否为中奖公告/开奖结果，而非可参与的抽奖"""
     if not text:
+        return False
+    return any(pattern.search(text) for pattern in WINNING_ANNOUNCEMENT_PATTERNS)
+
+
+def is_lottery_text(text: str) -> bool:
+    """判断文字是否包含抽奖相关关键词，排除中奖公告"""
+    if not text or is_winning_announcement(text):
         return False
     for kw in LOTTERY_DETECT_KEYWORDS:
         if kw in text:
             return True
-    return False
+    return any(pattern.search(text) for pattern in LOTTERY_DETECT_PATTERNS)
 
 
 def extract_dynamic_content(info: dict) -> str:
@@ -81,6 +110,7 @@ async def fetch_up_dynamics(
     limit: int = 20,
     max_age_hours: int = 168,
     skip_ids: set | None = None,
+    store=None,
 ) -> list:
     """爬取指定 UP 主的最新动态，自动过滤过时和已处理动态
 
@@ -91,8 +121,9 @@ async def fetch_up_dynamics(
         max_age_hours: 动态最大时效（小时），超过此时间的跳过
         skip_ids: 要跳过的动态 ID 集合（如已参与记录），
                   传入后取代 crawled_ids 作为去重依据
+        store: 可选 StateStore，传入后已爬取 ID 读写状态库而非 JSON
     """
-    crawled_ids = load_crawled_ids()
+    crawled_ids = store.crawled_ids() if store is not None else load_crawled_ids()
     now = time.time()
 
     dynamics = await client.get_user_dynamic_list(uid)
@@ -136,8 +167,11 @@ async def fetch_up_dynamics(
             continue
 
     if new_ids:
-        crawled_ids.extend(new_ids)
-        save_crawled_ids(crawled_ids)
+        if store is not None:
+            store.add_crawled_ids(new_ids)
+        else:
+            crawled_ids.extend(new_ids)
+            save_crawled_ids(crawled_ids)
 
     return new_dynamics
 

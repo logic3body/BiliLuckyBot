@@ -8,11 +8,56 @@ from datetime import datetime
 
 from bilibili_api import Credential
 
-from .bili_client import BiliClient
+from .bili_client import BiliClient, BiliStopTaskError
 from .config_loader import load_config
 from .utils import serverchan_push, log_winning, load_notified_winnings, add_notified_winning
 
 LOTTERY_KEYWORDS = ["恭喜", "中奖", "获奖", "抽中"]
+STRONG_WINNING_KEYWORDS = ["中奖", "获奖", "抽中", "中选"]
+WEAK_WINNING_KEYWORDS = ["恭喜", "好运", "幸运"]
+WINNING_CONTEXT_KEYWORDS = [
+    "抽奖", "奖品", "领取", "收货", "地址", "私信",
+    "兑换", "兑奖", "会员", "红包", "礼物", "名单",
+]
+NEGATIVE_WINNING_KEYWORDS = [
+    "未中奖", "没中奖", "没有中奖", "不中奖",
+    "未获奖", "没获奖", "未抽中", "没抽中",
+    "取消中奖", "无法中奖",
+]
+
+
+def classify_winning_content(
+    content: str,
+    keywords: list | None = None,
+) -> tuple[str | None, str]:
+    """判断通知内容是否像中奖消息，返回 (命中关键词, 置信度)
+
+    - 明确否定词直接排除，避免把“未中奖”误判
+    - 强关键词直接命中
+    - 弱关键词需要同时出现抽奖上下文
+    """
+    text = content or ""
+    if any(word in text for word in NEGATIVE_WINNING_KEYWORDS):
+        return None, ""
+
+    if keywords is not None:
+        for kw in keywords:
+            if kw and kw in text:
+                return kw, "high"
+        return None, ""
+
+    for kw in STRONG_WINNING_KEYWORDS:
+        if kw in text:
+            return kw, "high"
+
+    if any(kw in text for kw in WEAK_WINNING_KEYWORDS) and any(
+        ctx in text for ctx in WINNING_CONTEXT_KEYWORDS
+    ):
+        for kw in WEAK_WINNING_KEYWORDS:
+            if kw in text:
+                return kw, "medium"
+
+    return None, ""
 
 
 async def check_cookie_valid(credential: Credential) -> bool:
@@ -28,20 +73,20 @@ async def check_cookie_valid(credential: Credential) -> bool:
     return await BiliClient(credential).check_cookie_valid()
 
 
-async def check_lottery_winning(credential: Credential, keywords: list = None) -> list:
+async def check_lottery_winning(
+    credential: Credential,
+    keywords: list | None = None,
+) -> list:
     """
     检查 @我 通知列表，返回可能中奖的通知（仅返回未推送过的）
 
     Args:
         credential: 登录凭证
-        keywords: 关键词列表，默认 LOTTERY_KEYWORDS
+        keywords: 自定义强关键词列表；默认使用内置分级规则
 
     Returns:
         list: 可能中奖的通知列表（仅新通知）
     """
-    if keywords is None:
-        keywords = LOTTERY_KEYWORDS
-
     results = []
     notified_ids = load_notified_winnings()
 
@@ -63,22 +108,24 @@ async def check_lottery_winning(credential: Credential, keywords: list = None) -
             sender_name = item.get("user", {}).get("nickname", "未知")
             ctime = item.get("at_time", 0)
 
-            # 关键词匹配
-            for kw in keywords:
-                if kw in content:
-                    result = {
-                        "id": item_id,
-                        "source": sender_name,
-                        "content": content,
-                        "url": source_url,
-                        "time": datetime.fromtimestamp(ctime).strftime("%Y-%m-%d %H:%M:%S") if ctime else "",
-                        "keyword": kw,
-                    }
-                    results.append(result)
-                    break  # 匹配到一个关键词就够，不重复添加
+            keyword, confidence = classify_winning_content(content, keywords)
+            if keyword:
+                result = {
+                    "id": item_id,
+                    "source": sender_name,
+                    "content": content,
+                    "url": source_url,
+                    "time": datetime.fromtimestamp(ctime).strftime("%Y-%m-%d %H:%M:%S") if ctime else "",
+                    "keyword": keyword,
+                    "confidence": confidence,
+                }
+                results.append(result)
 
+    except BiliStopTaskError:
+        raise
     except Exception as e:
         print(f"获取通知失败: {e}")
+        raise
 
     return results
 
@@ -99,12 +146,12 @@ def print_winning_notifications(results: list):
 
     print(f"\n检测到 {len(results)} 条可能的中奖通知:\n")
     for i, item in enumerate(results, 1):
-        print(f"=== 可能的的中奖 {i} ===")
+        print(f"=== 可能的中奖 {i} ===")
         print(f"- 来源: {item['source']}")
         print(f"- 内容: {item['content']}")
         print(f"- 链接: {item['url']}")
         print(f"- 时间: {item['time']}")
-        print(f"- 命中关键词: {item['keyword']}")
+        print(f"- 命中关键词: {item['keyword']}（置信度 {item.get('confidence', 'unknown')}）")
         print("---")
 
     print()

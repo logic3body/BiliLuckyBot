@@ -38,7 +38,10 @@ class BehaviorPlanner:
     def sample_targets(self, cold_start: bool = False) -> dict[str, int]:
         targets = {}
         for key, (low, high) in TARGET_RANGES.items():
-            sampled = self.rng.randint(low, high)
+            if key == "repost":
+                sampled = self.settings.repost_daily
+            else:
+                sampled = self.rng.randint(low, high)
             limit = action_effective_limit(key, self.settings, cold_start)
             targets[key] = max(0, min(sampled, limit))
         return targets
@@ -120,13 +123,15 @@ class BehaviorPlanner:
 
         count = self.rng.choice(SESSION_COUNT_CHOICES)
         paired = self._sample_schedule(plan_date, now, count)
-        for start, duration in paired:
+        base_items, extra_items = divmod(int(targets["view"]), len(paired))
+        for index, (start, duration) in enumerate(paired):
+            max_items = base_items + (1 if index < extra_items else 0)
             self.repo.create_session(
                 session_date=plan_date,
                 planned_start=start,
                 planned_end=start + timedelta(seconds=duration),
                 target_duration=duration,
-                max_items=targets["view"],
+                max_items=max_items,
                 now=now,
             )
         return plan, self.repo.list_sessions(plan_date)

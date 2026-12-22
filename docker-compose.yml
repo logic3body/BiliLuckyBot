@@ -12,3 +12,8 @@ services:
       BILI_BEHAVIOR_DRY_RUN: ${BILI_BEHAVIOR_DRY_RUN:-}
     volumes:
       - ./data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -409,6 +409,14 @@ class ContentService:
                 keywords.append(keyword)
         return [keyword.lower() for keyword in keywords if keyword]
 
+    def _repost_enabled(self) -> bool:
+        return (
+            "repost" in self.settings.actions
+            and self.settings.daily_limits.get("repost", 0) > 0
+            and self.settings.repost_daily > 0
+            and not self.profile.get("cold_start", False)
+        )
+
     def _is_excluded(self, item: dict, exclude_keywords=None, excluded_uids=None) -> bool:
         excluded_uids = (
             self._excluded_uids() if excluded_uids is None else excluded_uids
@@ -542,7 +550,16 @@ class ContentService:
     ) -> dict:
         self.repo.prune_content(now)
         available = self.repo.count_available()
-        if not force and available >= REFRESH_LOW_WATER and available >= required_count:
+        available_dynamic = self.repo.count_available("dynamic")
+        required_dynamic = (
+            self.settings.repost_daily if self._repost_enabled() else 0
+        )
+        if (
+            not force
+            and available >= REFRESH_LOW_WATER
+            and available >= required_count
+            and available_dynamic >= required_dynamic
+        ):
             return {"refreshed": False, "added": 0, "available": available, "errors": []}
 
         errors: list[str] = []
@@ -570,16 +587,12 @@ class ContentService:
         if follow_data is not None:
             raw_candidates.extend(parse_follow_feed(follow_data))
 
-        repost_possible = (
-            "repost" in self.settings.actions
-            and self.settings.daily_limits.get("repost", 0) > 0
-            and not self.profile.get("cold_start", False)
-        )
+        repost_possible = self._repost_enabled()
         has_dynamic_candidate = any(
             item.get("item_type") == "dynamic" for item in raw_candidates
         )
         if (
-            self.repo.count_available("dynamic") == 0
+            available_dynamic < required_dynamic
             and not has_dynamic_candidate
             and repost_possible
         ):
@@ -692,11 +705,34 @@ class ContentService:
         if not available:
             return []
         remaining = available[: max(count * 4, 30)]
+        if self._repost_enabled():
+            keys = {
+                (item.get("item_type"), item.get("content_id"))
+                for item in remaining
+            }
+            dynamics = [
+                item
+                for item in available
+                if item.get("item_type") == "dynamic"
+            ]
+            for item in dynamics[: self.settings.repost_daily]:
+                key = (item.get("item_type"), item.get("content_id"))
+                if key not in keys:
+                    remaining.append(item)
+                    keys.add(key)
         selected: list[dict] = []
         last_author = None
         recent_tids: list[int] = []
         dynamic_limit = max(1, count // 4)
         dynamic_count = 0
+        min_dynamic = (
+            1
+            if self._repost_enabled()
+            and any(
+                item.get("item_type") == "dynamic" for item in remaining
+            )
+            else 0
+        )
         while remaining and len(selected) < count:
             allowed = []
             for item in remaining:
@@ -712,6 +748,14 @@ class ContentService:
                 ):
                     continue
                 allowed.append(item)
+            if dynamic_count < min_dynamic:
+                forced = [
+                    item
+                    for item in allowed
+                    if item.get("item_type") == "dynamic"
+                ]
+                if forced:
+                    allowed = forced
             if not allowed:
                 # 候选不足时放宽作者与分区约束，但仍避免连续同一作者
                 allowed = [

@@ -82,6 +82,30 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.min_coin_reserve, 5)
         self.assertFalse(settings.watch_history)
 
+    def test_repost_daily_default_and_clamp(self):
+        settings = load_settings(config=SimpleNamespace(), env={})
+        self.assertEqual(settings.repost_daily, 2)
+        self.assertEqual(settings.daily_limits["repost"], 3)
+
+        settings = load_settings(
+            config=SimpleNamespace(BEHAVIOR_REPOST_DAILY=5), env={}
+        )
+        self.assertEqual(settings.repost_daily, 3)
+
+        settings = load_settings(
+            config=SimpleNamespace(
+                BEHAVIOR_REPOST_DAILY=5,
+                BEHAVIOR_DAILY_LIMITS={"repost": 1},
+            ),
+            env={},
+        )
+        self.assertEqual(settings.repost_daily, 1)
+
+        settings = load_settings(
+            config=SimpleNamespace(BEHAVIOR_REPOST_DAILY=-1), env={}
+        )
+        self.assertEqual(settings.repost_daily, 0)
+
     def test_disable_aliases_and_dry_run_env(self):
         for alias in ("random-interact", "account-behavior"):
             settings = load_settings(
@@ -166,6 +190,16 @@ class PlannerTests(unittest.TestCase):
             [(s["id"], s["planned_start"], s["target_duration"]) for s in sessions],
         )
 
+    def test_daily_sessions_split_view_target(self):
+        planner = BehaviorPlanner(
+            self.repo, self.settings, rng=random.Random(8)
+        )
+        plan, sessions = planner.ensure_daily_plan("2026-12-20", NOW)
+        quotas = [session["max_items"] for session in sessions]
+        self.assertEqual(sum(quotas), plan["targets"]["view"])
+        self.assertTrue(all(quota > 0 for quota in quotas))
+        self.assertLessEqual(max(quotas) - min(quotas), 1)
+
     def test_many_seeds_satisfy_window_blackout_and_gap(self):
         for seed in range(15):
             date_text = f"2027-01-{seed + 1:02d}"
@@ -209,6 +243,20 @@ class PlannerTests(unittest.TestCase):
         self.assertLessEqual(cold["like"], 5)
         for key in ("coin", "favorite", "comment", "repost", "follow"):
             self.assertEqual(cold[key], 0)
+
+    def test_repost_target_is_fixed_and_clamped(self):
+        settings = BehaviorSettings(repost_daily=2)
+        planner = BehaviorPlanner(self.repo, settings, rng=random.Random(4))
+        self.assertEqual(planner.sample_targets(cold_start=False)["repost"], 2)
+
+        settings.daily_limits["repost"] = 1
+        self.assertEqual(planner.sample_targets(cold_start=False)["repost"], 1)
+
+        settings.actions.discard("repost")
+        self.assertEqual(planner.sample_targets(cold_start=False)["repost"], 0)
+
+        settings.actions.add("repost")
+        self.assertEqual(planner.sample_targets(cold_start=True)["repost"], 0)
 
     def test_missed_overdue_and_stale_running(self):
         plan, sessions = BehaviorPlanner(self.repo, self.settings, rng=random.Random(1)).ensure_daily_plan(
@@ -680,13 +728,61 @@ class ContentTests(unittest.IsolatedAsyncioTestCase):
                 "score": 1.0,
             })
         client = FakeClient()
+        settings = BehaviorSettings(repost_daily=0)
         service = ContentService(
-            self.repo, self.settings, client, noop_request,
+            self.repo, settings, client, noop_request,
             self.profile, random.Random(1),
         )
         result = await service.refresh(NOW, required_count=5)
         self.assertFalse(result["refreshed"])
         self.assertEqual(client.read_calls, [])
+
+    async def test_refresh_when_repost_dynamic_quota_low(self):
+        for index in range(15):
+            self.repo.upsert_content({
+                "item_type": "video",
+                "content_id": f"BV{index:010d}",
+                "bvid": f"BV{index:010d}",
+                "title": f"视频{index}",
+                "score": 1.0,
+            })
+        client = FakeClient()
+        service = ContentService(
+            self.repo, self.settings, client, noop_request,
+            self.profile, random.Random(1),
+        )
+        result = await service.refresh(NOW, required_count=5)
+        self.assertTrue(result["refreshed"])
+        read_names = [call[0] for call in client.read_calls]
+        self.assertIn("get_homepage_videos", read_names)
+        self.assertIn("get_follow_feed_page", read_names)
+        self.assertIn("get_hot_dynamics", read_names)
+
+    def test_select_items_includes_dynamic_for_repost(self):
+        for index in range(20):
+            self.repo.upsert_content({
+                "item_type": "video",
+                "content_id": f"BV{index:010d}",
+                "bvid": f"BV{index:010d}",
+                "title": f"视频{index}",
+                "score": 1.0,
+            })
+        for index in range(2):
+            self.repo.upsert_content({
+                "item_type": "dynamic",
+                "content_id": f"D{index}",
+                "dynamic_id": f"D{index}",
+                "title": f"普通动态{index}",
+                "score": 0.05,
+            })
+        service = ContentService(
+            self.repo, self.settings, FakeClient(), noop_request,
+            self.profile, random.Random(1),
+        )
+        selected = service.select_items(10)
+        self.assertTrue(
+            any(item["item_type"] == "dynamic" for item in selected)
+        )
 
     async def test_detail_and_tag_budgets(self):
         client = FakeClient()
@@ -1217,6 +1313,27 @@ class ActionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(repost["status"], "success")
         self.assertIn(("repost_dynamic", ("7101", "转发动态")), self.client.write_calls)
+
+    async def test_repost_ignores_match_but_skips_lottery(self):
+        _, actions = self._service()
+        lottery = self._dynamic("7102", match=1.0)
+        lottery["title"] = "抽奖福利动态"
+        self.assertIsNone(
+            await actions.maybe_execute(
+                "repost", self.session["id"], lottery,
+                watched_seconds=20, watch_ratio=1.0,
+            )
+        )
+        low_match = self._dynamic("7103", match=0.05)
+        low_match["title"] = "普通编程分享"
+        repost = await actions.maybe_execute(
+            "repost", self.session["id"], low_match,
+            watched_seconds=20, watch_ratio=1.0,
+        )
+        self.assertEqual(repost["status"], "success")
+        self.assertIn(
+            ("repost_dynamic", ("7103", "转发动态")), self.client.write_calls
+        )
 
     def test_error_classification(self):
         self.assertEqual(classify_error(TimeoutError("timed out")), "unknown")

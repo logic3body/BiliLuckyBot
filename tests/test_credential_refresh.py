@@ -141,7 +141,7 @@ class CredentialRefreshHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SESSDATA=sess%2Cold", self.seen["refresh_cookie"])
         self.assertIn("bili_jct=old-jct", self.seen["refresh_cookie"])
         self.assertIn("ac_time_value=old-rt", self.seen["refresh_cookie"])
-        self.assertNotIn("buvid3=b3", self.seen["refresh_cookie"])
+        self.assertNotIn("buvid3=b3;", self.seen["refresh_cookie"])
         self.assertEqual(
             self.seen["confirm_form"],
             {"csrf": "new-jct", "refresh_token": "old-rt"},

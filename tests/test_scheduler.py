@@ -101,6 +101,16 @@ class NextRunTests(unittest.TestCase):
         self.assertEqual(command[1], str(scheduler.FETCH_SCRIPT))
         self.assertEqual(command[2:], ["run"])
         self.assertEqual(mock_run.call_args.kwargs["cwd"], scheduler.PROJECT_ROOT)
+        self.assertEqual(mock_run.call_args.kwargs["timeout"], job.timeout)
+
+    def test_execute_job_timeout_returns_124(self):
+        job = scheduler.ScheduledJob("run", ("run",), ((8, 5),))
+        with patch(
+            "scheduler.subprocess.run",
+            side_effect=scheduler.subprocess.TimeoutExpired("cmd", 1),
+        ):
+            code = scheduler.execute_job(job)
+        self.assertEqual(code, 124)
 
     def test_execute_behavior_session_uses_run_session_command(self):
         completed = MagicMock(returncode=0)
@@ -112,6 +122,18 @@ class NextRunTests(unittest.TestCase):
             command[2:],
             ["behavior", "run-session", "--session-id", "12"],
         )
+        self.assertEqual(
+            mock_run.call_args.kwargs["timeout"],
+            scheduler.BEHAVIOR_SESSION_TIMEOUT,
+        )
+
+    def test_execute_behavior_session_timeout_returns_124(self):
+        with patch(
+            "scheduler.subprocess.run",
+            side_effect=scheduler.subprocess.TimeoutExpired("cmd", 1),
+        ):
+            code = scheduler.execute_behavior_session(12)
+        self.assertEqual(code, 124)
 
     def test_behavior_disabled_aliases(self):
         for alias in ("random-interact", "account-behavior"):
