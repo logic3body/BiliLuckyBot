@@ -168,8 +168,26 @@ class ParseForwardRequirementsTests(unittest.TestCase):
             {"follow": True, "repost": True, "comment": False, "like": False},
         )
 
-    def test_comment_section_is_not_comment_requirement(self):
+    def test_comment_section_draw_requires_comment(self):
         result = parse_forward_requirements("转发抽奖，评论区抽一位")
+        self.assertEqual(
+            result,
+            {"follow": False, "repost": True, "comment": True, "like": False},
+        )
+
+    def test_comment_section_action_phrases(self):
+        for text in (
+            "评论区随机抽一位",
+            "评论区集合！抽三位送周边",
+            "评论区来交个坐标，抽一位送书",
+            "随机抽取3位评论区的幸运小伙伴",
+        ):
+            with self.subTest(text=text):
+                result = parse_forward_requirements(text)
+                self.assertTrue(result["comment"])
+
+    def test_comment_section_mention_without_action(self):
+        result = parse_forward_requirements("转发抽奖，评论区置顶传送门")
         self.assertEqual(
             result,
             {"follow": False, "repost": True, "comment": False, "like": False},

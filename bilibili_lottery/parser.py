@@ -97,6 +97,19 @@ _SHORTHAND_ACTIONS = {
 _SHORTHAND_RUN_RE = re.compile(
     r"[转卷](?:[\s+＋/、]*(?:转|卷|关|管|评|平|瓶|赞))+"
 )
+_COMMENT_SECTION_ACTION_RE = re.compile(
+    r"评论区(?:里|内)?\s*(?:"
+    r"随机(?:抽|揪|选|挑|送)?|"
+    r"抽(?:取|出|奖)?|揪|选(?:取|出)?|挑(?:选|出)?|抓|"
+    r"集合|报名|参与|打卡|蹲|"
+    r"来(?:交|参与|抽|领|留|说|聊)"
+    r")"
+)
+_COMMENT_SECTION_POOL_RE = re.compile(
+    r"(?:抽(?:取|出)?|揪|选(?:取|出)?|挑(?:选|出)?)"
+    r"[^。！？!?\n]{0,20}评论区的?"
+    r"(?:幸运|网友|粉丝|小伙伴|观众|用户|宝子|朋友|一位)"
+)
 
 
 def _mark_shorthand_actions(text: str, requirements: dict) -> None:
@@ -141,7 +154,8 @@ def parse_forward_requirements(text: str, require_match: bool = False) -> dict:
         "comment": False,
         "like": False,
     }
-    cleaned = re.sub(r"评论区", "", text or "")
+    raw_text = text or ""
+    cleaned = re.sub(r"评论区", "", raw_text)
 
     # 检测关注
     if "关注" in cleaned or _has_action_pair(cleaned, "关"):
@@ -151,8 +165,13 @@ def parse_forward_requirements(text: str, require_match: bool = False) -> dict:
     if "转发" in cleaned or _has_action_pair(cleaned, "转"):
         requirements["repost"] = True
 
-    # 检测评论
-    if "评论" in cleaned or _has_action_pair(cleaned, "评"):
+    # 检测评论（包含“评论区随机抽”等从评论区抽取的表述）
+    if (
+        "评论" in cleaned
+        or _has_action_pair(cleaned, "评")
+        or _COMMENT_SECTION_ACTION_RE.search(raw_text)
+        or _COMMENT_SECTION_POOL_RE.search(raw_text)
+    ):
         requirements["comment"] = True
 
     # 检测点赞

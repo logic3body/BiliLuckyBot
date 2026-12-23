@@ -73,6 +73,16 @@ async def cmd_follow():
             requirements = parse_forward_requirements(
                 c.content, require_match=True
             )
+        except ValueError as e:
+            reason = sanitize_error(e)
+            print(f"  跳过: {reason}")
+            store.mark_skipped(
+                dyn_id, reason=reason, action="follow",
+                author_uid=c.author_uid, url=c.url
+            )
+            continue
+
+        try:
             print(f"  解析要求: {requirements}")
 
             random_comment = random.choice(COMMENT_PRESETS)
