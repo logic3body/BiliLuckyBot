@@ -2,6 +2,7 @@
 name = "bili-lucky-bot"
 version = "0.1.0"
 description = "BiliLuckyBot - Bilibili automatic lottery bot"
+license = "MIT"
 requires-python = ">=3.10"
 dependencies = [
     "aiohttp>=3.9",

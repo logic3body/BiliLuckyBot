@@ -325,3 +325,7 @@ python fetch.py sources ignore <uid>
 - Cookie 约 30 天有效；`credential.json` 包含刷新令牌时会自动续期，失效时按推送提醒重新扫码。
 - `participated.json` 和 `crawled_ids.json` 是旧版状态文件；程序会自动导入 `state.db`，建议运行一次 `python fetch.py migrate --confirm` 归档旧文件，避免长期保留双份状态。
 - 首次更换运行环境后，建议先手动执行 `docker compose exec lottery python fetch.py check-cookie` 验证登录状态。
+
+## 开源协议
+
+本项目采用 [MIT License](LICENSE) 开源。
