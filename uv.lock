@@ -232,7 +232,7 @@ wheels = [
 ]
 
 [[package]]
-name = "bilibili-lottery"
+name = "bili-lucky-bot"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

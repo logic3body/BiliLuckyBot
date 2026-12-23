@@ -54,7 +54,7 @@ fi
 export PUID="$(id -u)"
 export PGID="$(id -g)"
 
-echo "正在构建并启动 bilibili-lottery..."
+echo "正在构建并启动 BiliLuckyBot..."
 docker compose up -d --build
 
 echo
