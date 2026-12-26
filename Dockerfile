@@ -8,7 +8,11 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-RUN apt-get update \
+# 使用 Debian 镜像，可通过 --build-arg APT_MIRROR=... 覆盖
+ARG APT_MIRROR=https://mirrors.aliyun.com
+RUN sed -i "s|http://deb.debian.org|${APT_MIRROR}|g" \
+        /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
     && rm -rf /var/lib/apt/lists/*
 
