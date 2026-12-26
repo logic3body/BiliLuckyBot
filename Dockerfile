@@ -13,9 +13,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml uv.lock ./
-RUN pip install --no-cache-dir uv \
+# 使用 PyPI 镜像，可通过 --build-arg PIP_INDEX_URL=... 覆盖
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple
+ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
+    UV_INDEX_URL=${PIP_INDEX_URL} \
+    UV_DEFAULT_INDEX=${PIP_INDEX_URL}
+RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" uv \
     && uv export --frozen --no-dev --no-hashes --no-emit-project -o /tmp/requirements.txt \
-    && uv pip install --system --no-cache -r /tmp/requirements.txt \
+    && uv pip install --system --no-cache --index-url "${PIP_INDEX_URL}" -r /tmp/requirements.txt \
     && rm -f /tmp/requirements.txt
 
 COPY . .
