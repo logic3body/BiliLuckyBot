@@ -27,7 +27,13 @@ class FollowSkipTests(unittest.IsolatedAsyncioTestCase):
         )
         client = Mock()
         client.get_self_info = AsyncMock(return_value={"mid": 99})
-        config = Mock(TARGET_UID=1, EXCLUDE_UIDS=[], FOLLOW_SCAN_LIMIT=50)
+        config = Mock(
+            TARGET_UID=1,
+            TARGET_UIDS=[7],
+            FLAT_FORWARD_UIDS=[8],
+            EXCLUDE_UIDS=[9],
+            FOLLOW_SCAN_LIMIT=50,
+        )
 
         with (
             patch("bilibili_lottery.follow.load_config", return_value=config),
@@ -51,6 +57,8 @@ class FollowSkipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["url"], candidate.url)
         store.mark_failed.assert_not_called()
         store.mark_participated.assert_not_called()
+        kwargs = source.fetch.call_args.kwargs
+        self.assertEqual(kwargs["exclude_uids"], {1, 7, 8, 9, 99})
 
 
 if __name__ == "__main__":

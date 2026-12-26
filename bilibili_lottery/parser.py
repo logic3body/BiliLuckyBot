@@ -111,6 +111,19 @@ _COMMENT_SECTION_POOL_RE = re.compile(
     r"(?:幸运|网友|粉丝|小伙伴|观众|用户|宝子|朋友|一位)"
 )
 
+# 抽奖帖常见的 emoji 动作缩写：👍点赞、💬评论、♻转发、🐷关注
+_EMOJI_ACTIONS = {
+    "👍": "like",
+    "❤": "like",
+    "💬": "comment",
+    "♻": "repost",
+    "🔁": "repost",
+    "🔄": "repost",
+}
+_FOLLOW_EMOJI_RE = re.compile(
+    r"关\s*[🐷🐖🐽]|(?:^|[\s+＋/、])[🐷🐖](?=[\s+＋/、]|$)"
+)
+
 
 def _mark_shorthand_actions(text: str, requirements: dict) -> None:
     """识别“转关评”“卷+瓶”“卷管赞平”等连写缩写"""
@@ -158,7 +171,11 @@ def parse_forward_requirements(text: str, require_match: bool = False) -> dict:
     cleaned = re.sub(r"评论区", "", raw_text)
 
     # 检测关注
-    if "关注" in cleaned or _has_action_pair(cleaned, "关"):
+    if (
+        "关注" in cleaned
+        or _has_action_pair(cleaned, "关")
+        or _FOLLOW_EMOJI_RE.search(raw_text)
+    ):
         requirements["follow"] = True
 
     # 检测转发
@@ -179,6 +196,10 @@ def parse_forward_requirements(text: str, require_match: bool = False) -> dict:
         requirements["like"] = True
 
     _mark_shorthand_actions(cleaned, requirements)
+
+    for emoji, action in _EMOJI_ACTIONS.items():
+        if emoji in raw_text:
+            requirements[action] = True
 
     if require_match and not any(requirements.values()):
         snippet = (text or "")[:80]

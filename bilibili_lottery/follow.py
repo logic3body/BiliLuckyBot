@@ -35,10 +35,10 @@ async def cmd_follow():
     self_info = await client.get_self_info()
     self_uid = self_info["mid"]
 
-    # 排除自己、抽奖汇总号、以及配置中额外的 UID
+    # 排除自己、抽奖汇总号（含平铺汇总号）以及配置中额外的 UID
     exclude_uids = {self_uid, user_config.TARGET_UID}
-    extra = getattr(user_config, "EXCLUDE_UIDS", [])
-    exclude_uids.update(extra)
+    for attr in ("TARGET_UIDS", "FLAT_FORWARD_UIDS", "EXCLUDE_UIDS"):
+        exclude_uids.update(getattr(user_config, attr, []) or [])
 
     # 扫描条数配置
     scan_limit = getattr(user_config, "FOLLOW_SCAN_LIMIT", 500)

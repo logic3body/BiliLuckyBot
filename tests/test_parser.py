@@ -235,6 +235,31 @@ class ParseForwardRequirementsTests(unittest.TestCase):
             {"follow": False, "repost": False, "comment": False, "like": False},
         )
 
+    def test_emoji_actions_with_follow(self):
+        result = parse_forward_requirements(
+            "关🐷@某UP主 👍+ 💬 +⭐️+♻ 晒出你的圣诞桌面"
+        )
+        self.assertEqual(
+            result,
+            {"follow": True, "repost": True, "comment": True, "like": True},
+        )
+
+    def test_emoji_actions_with_standalone_pig(self):
+        result = parse_forward_requirements(
+            "🐷+❤️+⭐️+💬 在plq分享你的圣诞日常"
+        )
+        self.assertEqual(
+            result,
+            {"follow": True, "repost": False, "comment": True, "like": True},
+        )
+
+    def test_pig_emoji_inside_word_is_not_follow(self):
+        result = parse_forward_requirements("转发抽奖送小猪🐷周边")
+        self.assertEqual(
+            result,
+            {"follow": False, "repost": True, "comment": False, "like": False},
+        )
+
     def test_empty_text(self):
         self.assertEqual(
             parse_forward_requirements(""),
