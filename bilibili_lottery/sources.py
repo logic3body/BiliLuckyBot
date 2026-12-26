@@ -207,6 +207,21 @@ async def get_dynamic_detail(
     )
 
 
+async def get_dynamic_detail_with_timestamp(
+    dynamic_id: str,
+    client: BiliClient,
+) -> tuple[str, int, int]:
+    """一次详情请求同时获取动态正文、作者 UID 和发布时间戳"""
+    info = await client.get_dynamic_info(dynamic_id)
+    if not isinstance(info, dict):
+        raise ValueError(f"Unexpected info type: {type(info)}")
+    return (
+        extract_dynamic_content(info),
+        extract_author_uid_from_dynamic_info(info),
+        get_publish_timestamp(info),
+    )
+
+
 async def fetch_follow_lotteries(
     client: BiliClient,
     limit: int = 200,
@@ -230,6 +245,7 @@ async def fetch_follow_lotteries(
         exclude_uids = set()
 
     candidates = []
+    seen_candidate_ids = set()
     offset = None
     page = 0
     total_checked = 0
@@ -247,19 +263,42 @@ async def fetch_follow_lotteries(
             total_checked += 1
 
             dyn_id = str(item.get("id_str", ""))
-            if not dyn_id or dyn_id in skip_ids:
+            if not dyn_id:
                 continue
 
-            author_name, author_uid = extract_author_from_feed_item(item)
+            top_author_name, top_author_uid = extract_author_from_feed_item(item)
+            author_name, author_uid = top_author_name, top_author_uid
+            text = extract_text_from_feed_item(item)
+
+            # 转发动态的抽奖正文和目标是 orig 动态，不能只看转发者顶层文本
+            if _is_forward_dynamic(item):
+                origin_id = _get_forward_origin_id(item)
+                if not origin_id:
+                    continue
+                dyn_id = origin_id
+                orig = item.get("orig")
+                if isinstance(orig, dict):
+                    orig_name, orig_uid = extract_author_from_feed_item(orig)
+                    orig_text = extract_text_from_feed_item(orig)
+                    if orig_text:
+                        text = f"{text}\n{orig_text}" if text else orig_text
+                    if orig_name:
+                        author_name = orig_name
+                    if orig_uid:
+                        author_uid = orig_uid
+
+            if dyn_id in skip_ids or dyn_id in seen_candidate_ids:
+                continue
+            if top_author_uid and top_author_uid in exclude_uids:
+                continue
             if author_uid and author_uid in exclude_uids:
                 continue
             if not author_uid:
                 continue
-
-            text = extract_text_from_feed_item(item)
             if not is_lottery_text(text):
                 continue
 
+            seen_candidate_ids.add(dyn_id)
             candidates.append({
                 "dyn_id": dyn_id,
                 "author_uid": author_uid,
@@ -273,9 +312,10 @@ async def fetch_follow_lotteries(
         if not result.get("has_more"):
             break
         new_offset = result.get("offset")
-        if new_offset is None:
+        if new_offset is None or new_offset == offset:
             break
         offset = new_offset
+        await asyncio.sleep(random.uniform(1.0, 2.0))
 
     print(f"  已扫描 {total_checked} 条（{page} 页）")
     if candidates:
@@ -316,7 +356,11 @@ async def _fetch_target_feed_pages(
     max_seen_id = cursor or ""
     max_seen_num = _to_int(cursor)
 
-    while total_checked < limit:
+    # 有了游标后必须翻到旧游标处，否则会把新游标之前未抓的新动态跳过；
+    # 首次无游标时仍用 limit 控制回填量。
+    max_items = limit if cursor is None else None
+
+    while max_items is None or total_checked < max_items:
         result = await client.get_user_feed_page(uid, offset=offset)
         if not isinstance(result, dict):
             break
@@ -328,7 +372,7 @@ async def _fetch_target_feed_pages(
         reached_cursor = False
         page_has_fresh = False
         for item in items:
-            if total_checked >= limit:
+            if max_items is not None and total_checked >= max_items:
                 break
             total_checked += 1
 
@@ -363,7 +407,7 @@ async def _fetch_target_feed_pages(
 
         if reached_cursor:
             break
-        if total_checked >= limit:
+        if max_items is not None and total_checked >= max_items:
             break
         if not result.get("has_more"):
             break
@@ -453,6 +497,7 @@ class SourceFetchResult:
     candidates: list[LotteryCandidate] = field(default_factory=list)
     raw_dynamics: list[dict] = field(default_factory=list)
     next_cursor: str | None = None
+    failed_source_ids: list[str] = field(default_factory=list)
 
 
 class LotterySource(Protocol):
@@ -469,6 +514,7 @@ class LotterySource(Protocol):
         skip_ids: set | None = None,
         exclude_uids: set | None = None,
         cursor: str | None = None,
+        store=None,
     ) -> SourceFetchResult:
         ...
 
@@ -497,6 +543,7 @@ class TargetAccountSource:
         skip_ids: set | None = None,
         exclude_uids: set | None = None,
         cursor: str | None = None,
+        store=None,
     ) -> SourceFetchResult:
         raw_dynamics, next_cursor = await _fetch_target_feed_pages(
             client,
@@ -506,17 +553,24 @@ class TargetAccountSource:
             cursor=cursor,
             skip_ids=skip_ids,
         )
-        selected = (
-            raw_dynamics[:process_limit]
-            if process_limit is not None and not self.flat
-            else raw_dynamics
-        )
+        if store is not None:
+            store.record_source_dynamics(
+                self.uid,
+                [_feed_item_id(item) for item in raw_dynamics],
+            )
+            processed_ids = store.processed_source_dynamic_ids(self.uid)
+            selected = [
+                item for item in raw_dynamics
+                if _feed_item_id(item) not in processed_ids
+            ]
+        else:
+            selected = raw_dynamics
 
         candidates = []
         seen = set()
         recognized_dyn_ids = set()
         all_link_ids = set()
-        processed_sources = 0
+        failed_source_ids = []
 
         for opus_info in selected:
             origin_id = _feed_item_id(opus_info)
@@ -526,11 +580,25 @@ class TargetAccountSource:
                     all_link_ids.add(link_id)
 
             entries: list[tuple[str, dict]] = []
+            if _is_forward_dynamic(opus_info):
+                forward_origin_id = _get_forward_origin_id(opus_info)
+                if forward_origin_id:
+                    orig = opus_info.get("orig")
+                    orig = orig if isinstance(orig, dict) else {}
+                    entries.append(("forward", {
+                        "url": f"https://t.bilibili.com/{forward_origin_id}",
+                        "name": extract_text(orig)[:40],
+                        "author_uid": extract_author_uid(orig) if orig else 0,
+                    }))
             if self.flat:
                 links = extract_opus_links(opus_info)
                 if _is_article_dynamic(opus_info) and origin_id:
                     try:
                         page_links = await client.get_opus_page_links(origin_id)
+                        if not page_links and not links:
+                            raise RuntimeError(
+                                "图文正文未解析到任何链接，页面结构可能已变化"
+                            )
                         links = _merge_content_links(page_links, links)
                         await asyncio.sleep(random.uniform(1.0, 2.0))
                     except Exception as e:
@@ -538,6 +606,7 @@ class TargetAccountSource:
                             f"获取图文正文链接失败 UID {self.uid} "
                             f"动态 {origin_id}: {sanitize_error(e)}"
                         )
+                        failed_source_ids.append(origin_id)
                 else:
                     links = _merge_content_links(links)
                 for item in links:
@@ -547,6 +616,26 @@ class TargetAccountSource:
                 for kind in ("forward", "charge", "subscribe", "interact"):
                     for item in classified[kind]:
                         entries.append((kind, item))
+                if (
+                    not entries
+                    and _is_article_dynamic(opus_info)
+                    and origin_id
+                ):
+                    try:
+                        page_links = await client.get_opus_page_links(origin_id)
+                        if not page_links:
+                            raise RuntimeError(
+                                "图文正文未解析到任何链接，页面结构可能已变化"
+                            )
+                        for item in _merge_content_links(page_links):
+                            entries.append(("forward", item))
+                        await asyncio.sleep(random.uniform(1.0, 2.0))
+                    except Exception as e:
+                        print(
+                            f"获取图文正文链接失败 UID {self.uid} "
+                            f"动态 {origin_id}: {sanitize_error(e)}"
+                        )
+                        failed_source_ids.append(origin_id)
 
             for kind, item in entries:
                 url = item.get("url", "")
@@ -572,14 +661,6 @@ class TargetAccountSource:
                     origin_dyn_id=origin_id,
                 ))
 
-            if self.flat and entries:
-                processed_sources += 1
-                if (
-                    process_limit is not None
-                    and processed_sources >= process_limit
-                ):
-                    break
-
         unclassified = all_link_ids - recognized_dyn_ids
         if unclassified:
             sample = ", ".join(sorted(unclassified)[:3])
@@ -592,6 +673,7 @@ class TargetAccountSource:
             candidates=candidates,
             raw_dynamics=raw_dynamics,
             next_cursor=next_cursor,
+            failed_source_ids=failed_source_ids,
         )
 
 

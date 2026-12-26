@@ -32,7 +32,7 @@ class ScheduledJob:
 
 DEFAULT_JOBS: tuple[ScheduledJob, ...] = (
     ScheduledJob("check-cookie", ("check-cookie",), ((14, 50),), timeout=300),
-    ScheduledJob("run", ("run",), ((10, 0),), timeout=1800),
+    ScheduledJob("run", ("run",), ((10, 0),), timeout=3600),
     ScheduledJob(
         "check-lottery", ("check-lottery",), ((9, 0), (21, 0)), timeout=300
     ),

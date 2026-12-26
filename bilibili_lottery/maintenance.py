@@ -7,6 +7,7 @@ import sqlite3
 
 from .paths import BEHAVIOR_DB_FILE, STATE_DB_FILE
 from .redact import sanitize_error
+from .state import StateStore
 from .utils import clean_old_logs
 
 
@@ -61,6 +62,20 @@ def cmd_maintenance() -> int:
         )
     else:
         print("行为库清理: behavior.db 不存在")
+
+    if STATE_DB_FILE.exists():
+        try:
+            with StateStore(STATE_DB_FILE) as store:
+                state_cleanup = store.cleanup()
+            print(
+                "状态库清理: "
+                f"来源动态 {state_cleanup['source_deleted']} 条，"
+                f"候选动态 {state_cleanup['candidate_deleted']} 条"
+            )
+        except sqlite3.Error as exc:
+            print(f"状态库清理失败: {sanitize_error(exc)}")
+    else:
+        print("状态库清理: state.db 不存在")
 
     for path in (STATE_DB_FILE, BEHAVIOR_DB_FILE):
         try:

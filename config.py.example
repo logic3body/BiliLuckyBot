@@ -25,9 +25,9 @@ CREDENTIAL = {
 # 避免参与已开奖的过时抽奖，默认 168（7 天）
 MAX_DYNAMIC_AGE_HOURS = 168
 
-# 每次 run 最多参与最新 N 条动态中的抽奖（默认 2）
-# 避免同时参与过多过时抽奖
-MAX_DYNAMICS_TO_PROCESS = 2
+# 每次 run 最多处理多少条待参与抽奖（按发现时间从新到旧）
+# 未处理完的候选会保留在状态库中，下轮继续，不会丢失
+MAX_DYNAMICS_TO_PROCESS = 100
 
 # Server酱 SCKEY（用于推送中奖通知）
 # 申请地址: https://sct.ftqq.com/

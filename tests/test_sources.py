@@ -407,6 +407,39 @@ class FetchFollowLotteriesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(candidates, [])
         self.assertEqual(client.calls, [("follow", None)])
 
+    async def test_forward_uses_origin_dynamic_and_text(self):
+        orig = _feed_item(
+            "777",
+            desc="互动抽奖 关注并转发",
+            mid=200,
+            name="抽奖原UP",
+        )
+        client = FakeClient(
+            follow_pages=[
+                {
+                    "items": [
+                        _feed_item(
+                            "500",
+                            desc="转发动态",
+                            mid=100,
+                            name="转发者",
+                            dyn_type="DYNAMIC_TYPE_FORWARD",
+                            orig=orig,
+                        )
+                    ],
+                    "has_more": False,
+                }
+            ]
+        )
+
+        candidates = await fetch_follow_lotteries(client, limit=10)
+
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["dyn_id"], "777")
+        self.assertEqual(candidates[0]["author_uid"], 200)
+        self.assertEqual(candidates[0]["author_name"], "抽奖原UP")
+        self.assertIn("互动抽奖", candidates[0]["content"])
+
     async def test_excludes_winning_announcements(self):
         client = FakeClient(
             follow_pages=[

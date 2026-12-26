@@ -6,13 +6,18 @@ import asyncio
 import json
 import random
 import sys
+import time
+from collections import OrderedDict
 
 from bilibili_lottery.bili_client import BiliClient, BiliStopTaskError
 from bilibili_lottery.clean import cmd_clean
 from bilibili_lottery.follow import cmd_follow
 from bilibili_lottery.sources import (
+    LotteryCandidate,
     TargetAccountSource,
+    _feed_item_id,
     get_dynamic_detail,
+    get_dynamic_detail_with_timestamp,
 )
 from bilibili_lottery.participant import (
     participate_forward_lottery,
@@ -116,6 +121,22 @@ async def cmd_fetch(uid: int):
     return classified
 
 
+def _candidate_from_row(row: dict) -> LotteryCandidate:
+    raw_uid = row.get("author_uid") or 0
+    try:
+        author_uid = int(raw_uid)
+    except (TypeError, ValueError):
+        author_uid = 0
+    return LotteryCandidate(
+        dyn_id=str(row.get("dyn_id") or ""),
+        kind=str(row.get("kind") or "forward"),
+        author_uid=author_uid,
+        name=str(row.get("name") or ""),
+        url=str(row.get("url") or ""),
+        origin_dyn_id=str(row.get("origin_dyn_id") or ""),
+    )
+
+
 async def cmd_run():
     """执行完整工作流（支持多目标 UID）"""
     try:
@@ -130,10 +151,11 @@ async def cmd_run():
     cred = await ensure_credential()
     client = BiliClient(cred)
 
-    max_age = getattr(user_config, "MAX_DYNAMIC_AGE_HOURS", 168)
-    max_process = getattr(user_config, "MAX_DYNAMICS_TO_PROCESS", 2)
+    max_age = int(getattr(user_config, "MAX_DYNAMIC_AGE_HOURS", 168))
+    max_process = int(getattr(user_config, "MAX_DYNAMICS_TO_PROCESS", 100))
     flat_uids = set(getattr(user_config, "FLAT_FORWARD_UIDS", []))
     store = _get_state()
+    store.expire_pending_candidates(max_age)
 
     # 构建 UID 列表：主目标 + 额外汇总号 + 已确认的自动发现来源
     uids = [user_config.TARGET_UID]
@@ -145,8 +167,8 @@ async def cmd_run():
             flat_uids.add(discovered_uid)
     uids = list(dict.fromkeys(uids))
 
-    # ---- 阶段 1：通过来源适配器获取所有 UID 的动态 ----
-    uid_dynamics_list = []
+    # ---- 阶段 1：获取各 UID 的新动态，候选写入队列后即可安全推进游标 ----
+    all_dynamics = []
     for uid_idx, uid in enumerate(uids):
         print(f"\n正在获取 UID {uid} 的动态...")
         source = TargetAccountSource(
@@ -159,74 +181,112 @@ async def cmd_run():
         fetched = await source.fetch(
             client,
             limit=20,
-            process_limit=max_process,
             skip_ids=store.skip_ids(),
             cursor=previous_cursor,
+            store=store,
         )
-        if fetched.next_cursor and fetched.next_cursor != previous_cursor:
-            store.set_cursor(cursor_key, fetched.next_cursor)
-        if not fetched.raw_dynamics:
-            print(f"  UID {uid}: 没有新的动态")
-        else:
+        if fetched.candidates:
+            added = store.record_candidates(fetched.candidates, source_uid=uid)
+            print(
+                f"  UID {uid}: 解析到 {len(fetched.candidates)} 个候选抽奖，"
+                f"新增待处理 {added} 条"
+            )
+        if fetched.raw_dynamics:
             print(f"  UID {uid}: 获取到 {len(fetched.raw_dynamics)} 条动态")
-            uid_dynamics_list.append((
-                uid,
-                fetched.raw_dynamics,
-                fetched.candidates,
-            ))
+            all_dynamics.extend(fetched.raw_dynamics)
+        else:
+            print(f"  UID {uid}: 没有新的动态")
+
+        source_ids = [_feed_item_id(item) for item in fetched.raw_dynamics]
+        failed_source_ids = set(fetched.failed_source_ids or ())
+        processable_ids = [
+            dyn_id for dyn_id in source_ids
+            if dyn_id and dyn_id not in failed_source_ids
+        ]
+        if source_ids:
+            store.record_source_dynamics(uid, source_ids)
+        if processable_ids:
+            store.mark_source_dynamics_processed(processable_ids)
+        if failed_source_ids:
+            print(
+                f"  UID {uid}: {len(failed_source_ids)} 条来源动态解析失败，"
+                "游标暂不推进，下轮重试"
+            )
+        elif fetched.next_cursor and fetched.next_cursor != previous_cursor:
+            store.set_cursor(cursor_key, fetched.next_cursor)
 
         # UID 间间隔，避免风控
         if uid_idx < len(uids) - 1:
             await asyncio.sleep(random.uniform(3, 6))
 
-    if not uid_dynamics_list:
-        print("所有 UID 都没有新的动态，退出")
-        log_action("run", "", uids[0], "skipped", "no_new_dynamics")
+    # ---- 阶段 2：保存最新动态与分类文件 ----
+    if all_dynamics:
+        atomic_write_json(LATEST_FILE, all_dynamics)
+        full_classified = classify_dynamics(all_dynamics)
+        for cat_name in ("forward", "charge", "subscribe", "interact"):
+            file_path = CLASSIFIED_DIR / f"{cat_name}.json"
+            atomic_write_json(file_path, full_classified.get(cat_name, []))
+
+    # ---- 阶段 3：从持久化候选队列取限量任务参与，未处理的下轮继续 ----
+    pending_rows = store.pending_candidates(limit=max_process)
+    if not pending_rows:
+        print("没有待处理的抽奖候选，退出")
+        log_action("run", "", uids[0], "skipped", "no_pending_candidates")
         return
 
-    # ---- 阶段 2：合并动态、保存分类文件 ----
-    all_dynamics = []
-    for _, dynamics, _ in uid_dynamics_list:
-        all_dynamics.extend(dynamics)
+    print(
+        f"\n本轮待处理候选 {len(pending_rows)} 条"
+        f"（单轮上限 {max_process}，剩余留待下轮）"
+    )
 
-    # 保存 latest.json
-    atomic_write_json(LATEST_FILE, all_dynamics)
+    grouped: "OrderedDict[str, list[dict]]" = OrderedDict()
+    for row in pending_rows:
+        grouped.setdefault(str(row.get("source_uid") or ""), []).append(row)
+    ordered_keys = [str(uid) for uid in uids if str(uid) in grouped]
+    ordered_keys.extend(key for key in grouped if key not in set(ordered_keys))
 
-    # 全量分类（供 cmd_forward / cmd_interact 使用）
-    full_classified = classify_dynamics(all_dynamics)
-    for cat_name, items in full_classified.items():
-        if items:
-            file_path = CLASSIFIED_DIR / f"{cat_name.replace('抽奖', '')}.json"
-            atomic_write_json(file_path, items)
-
-    # ---- 阶段 3：逐 UID 参与抽奖 ----
-    for uid_idx, (uid, dynamics, candidates) in enumerate(uid_dynamics_list):
-        # UID 间间隔（最后一个不需要）
-        if uid_idx > 0:
+    for group_idx, uid_key in enumerate(ordered_keys):
+        rows = grouped[uid_key]
+        if group_idx > 0:
             wait = random.uniform(15, 30)
             print(f"\n等待 {wait:.0f} 秒后处理下一个 UID...")
             await asyncio.sleep(wait)
 
         print(f"\n{'='*50}")
-        print(f"  处理 UID {uid} 的抽奖")
+        print(f"  处理 UID {uid_key} 的抽奖")
         print(f"{'='*50}")
 
+        candidates = [_candidate_from_row(row) for row in rows]
         forward_candidates = [
             c for c in candidates if c.kind == "forward"
         ]
         interact_candidates = [
             c for c in candidates if c.kind == "interact"
         ]
-
-        if uid in flat_uids:
-            print(f"平铺模式: 提取到 {len(forward_candidates)} 个抽奖链接")
+        unsupported_candidates = [
+            c for c in candidates
+            if c.kind not in ("forward", "interact")
+        ]
+        for candidate in unsupported_candidates:
+            dyn_id = candidate.dyn_id
+            reason = f"暂不支持的抽奖类型: {candidate.kind}"
+            print(f"跳过候选 {dyn_id}: {reason}")
+            if dyn_id:
+                store.mark_skipped(
+                    dyn_id,
+                    reason=reason,
+                    action=candidate.kind,
+                    author_uid=candidate.author_uid,
+                    url=candidate.url,
+                )
+                store.mark_candidates_processed([dyn_id])
+        if uid_key in {str(uid) for uid in flat_uids}:
+            print(f"平铺模式: 待处理抽奖链接 {len(forward_candidates)} 个")
         else:
             print(
                 f"分类结果: 转发抽奖 {len(forward_candidates)} 个, "
                 f"互动抽奖 {len(interact_candidates)} 个"
             )
-
-        print(f"（仅处理最新 {min(len(dynamics), max_process)} 条动态中的抽奖）")
 
         # 处理转发抽奖
         for candidate in forward_candidates:
@@ -239,6 +299,7 @@ async def cmd_run():
 
             if not store.should_process(dyn_id):
                 print(f"动态 {dyn_id} 已参与或已超过重试上限，跳过")
+                store.mark_candidates_processed([dyn_id])
                 continue
 
             print(f"\n=== 处理转发抽奖: {candidate.name[:30]}... ===")
@@ -247,29 +308,52 @@ async def cmd_run():
 
             author_uid = candidate.author_uid
             try:
-                # 单次详情请求同时获取正文和作者 UID
-                content, author_uid = await get_dynamic_detail(dyn_id, client)
+                content, author_uid, pub_ts = (
+                    await get_dynamic_detail_with_timestamp(dyn_id, client)
+                )
                 print(f"动态内容: {content[:50]}...")
                 print(f"作者 UID: {author_uid}")
 
-                requirements = parse_forward_requirements(
-                    content, require_match=True
-                )
-                print(f"解析要求: {requirements}")
-
-                random_comment = random.choice(COMMENT_PRESETS)
-                result = await participate_forward_lottery(
-                    dyn_id, author_uid, requirements, cred,
-                    comment_content=random_comment,
-                    completed_actions=store.get_completed_actions(dyn_id),
-                    on_action_success=lambda action, dyn_id=dyn_id: store.mark_action_completed(dyn_id, action),
-                )
-                print(f"结果: {result}")
-
-                store.mark_participated(
-                    dyn_id, action="forward", author_uid=author_uid, url=url
-                )
-                print(f"已记录为已参与: {dyn_id}")
+                if pub_ts and (time.time() - pub_ts) > max_age * 3600:
+                    reason = "动态已超过最大时效"
+                    print(f"跳过: {reason}")
+                    store.mark_skipped(
+                        dyn_id, reason=reason, action="forward",
+                        author_uid=author_uid, url=url,
+                    )
+                    store.mark_candidates_processed([dyn_id])
+                else:
+                    try:
+                        requirements = parse_forward_requirements(
+                            content, require_match=True
+                        )
+                    except ValueError as e:
+                        reason = sanitize_error(e)
+                        print(f"跳过: {reason}")
+                        log_action(
+                            "process_forward", dyn_id, 0, "skipped", str(e)
+                        )
+                        store.mark_skipped(
+                            dyn_id, reason=reason, action="forward",
+                            author_uid=author_uid, url=url,
+                        )
+                        store.mark_candidates_processed([dyn_id])
+                    else:
+                        print(f"解析要求: {requirements}")
+                        random_comment = random.choice(COMMENT_PRESETS)
+                        result = await participate_forward_lottery(
+                            dyn_id, author_uid, requirements, cred,
+                            comment_content=random_comment,
+                            completed_actions=store.get_completed_actions(dyn_id),
+                            on_action_success=lambda action, dyn_id=dyn_id: store.mark_action_completed(dyn_id, action),
+                        )
+                        print(f"结果: {result}")
+                        store.mark_participated(
+                            dyn_id, action="forward",
+                            author_uid=author_uid, url=url,
+                        )
+                        store.mark_candidates_processed([dyn_id])
+                        print(f"已记录为已参与: {dyn_id}")
 
             except BiliStopTaskError:
                 raise
@@ -278,8 +362,10 @@ async def cmd_run():
                 log_action("process_forward", dyn_id, 0, "failed", str(e))
                 store.mark_failed(
                     dyn_id, str(e), action="forward",
-                    author_uid=author_uid, url=url
+                    author_uid=author_uid, url=url,
                 )
+                if not store.should_process(dyn_id):
+                    store.mark_candidates_processed([dyn_id])
                 print(f"已记录失败（可重试）: {dyn_id}")
 
             # 间隔
@@ -296,6 +382,7 @@ async def cmd_run():
 
             if not store.should_process(dyn_id):
                 print(f"动态 {dyn_id} 已参与或已超过重试上限，跳过")
+                store.mark_candidates_processed([dyn_id])
                 continue
 
             print(f"\n=== 处理互动抽奖: {candidate.name[:30]}... ===")
@@ -304,21 +391,42 @@ async def cmd_run():
 
             author_uid = candidate.author_uid
             try:
-                # 单次详情请求获取作者 UID
-                _, author_uid = await get_dynamic_detail(dyn_id, client)
+                content, author_uid, pub_ts = (
+                    await get_dynamic_detail_with_timestamp(dyn_id, client)
+                )
                 print(f"作者 UID: {author_uid}")
 
-                result = await participate_interactive_lottery(
-                    dyn_id, author_uid, cred,
-                    completed_actions=store.get_completed_actions(dyn_id),
-                    on_action_success=lambda action, dyn_id=dyn_id: store.mark_action_completed(dyn_id, action),
-                )
-                print(f"结果: {result}")
-
-                store.mark_participated(
-                    dyn_id, action="interact", author_uid=author_uid, url=url
-                )
-                print(f"已记录为已参与: {dyn_id}")
+                if pub_ts and (time.time() - pub_ts) > max_age * 3600:
+                    reason = "动态已超过最大时效"
+                    print(f"跳过: {reason}")
+                    store.mark_skipped(
+                        dyn_id, reason=reason, action="interact",
+                        author_uid=author_uid, url=url,
+                    )
+                    store.mark_candidates_processed([dyn_id])
+                else:
+                    parsed = parse_forward_requirements(
+                        content, require_match=False
+                    )
+                    requirements = {
+                        "follow": True,
+                        "repost": True,
+                        "comment": bool(parsed.get("comment")),
+                        "like": bool(parsed.get("like")),
+                    }
+                    result = await participate_interactive_lottery(
+                        dyn_id, author_uid, cred,
+                        completed_actions=store.get_completed_actions(dyn_id),
+                        on_action_success=lambda action, dyn_id=dyn_id: store.mark_action_completed(dyn_id, action),
+                        requirements=requirements,
+                    )
+                    print(f"结果: {result}")
+                    store.mark_participated(
+                        dyn_id, action="interact",
+                        author_uid=author_uid, url=url,
+                    )
+                    store.mark_candidates_processed([dyn_id])
+                    print(f"已记录为已参与: {dyn_id}")
 
             except BiliStopTaskError:
                 raise
@@ -327,8 +435,10 @@ async def cmd_run():
                 log_action("process_interact", dyn_id, 0, "failed", str(e))
                 store.mark_failed(
                     dyn_id, str(e), action="interact",
-                    author_uid=author_uid, url=url
+                    author_uid=author_uid, url=url,
                 )
+                if not store.should_process(dyn_id):
+                    store.mark_candidates_processed([dyn_id])
                 print(f"已记录失败（可重试）: {dyn_id}")
 
         # 间隔
@@ -437,13 +547,21 @@ async def cmd_interact():
 
         author_uid = item.get("author_uid", "")
         try:
-            _, author_uid = await get_dynamic_detail(dyn_id, client)
+            content, author_uid = await get_dynamic_detail(dyn_id, client)
             print(f"作者 UID: {author_uid}")
+            parsed = parse_forward_requirements(content, require_match=False)
+            requirements = {
+                "follow": True,
+                "repost": True,
+                "comment": bool(parsed.get("comment")),
+                "like": bool(parsed.get("like")),
+            }
 
             result = await participate_interactive_lottery(
                 dyn_id, author_uid, cred,
                 completed_actions=store.get_completed_actions(dyn_id),
                 on_action_success=lambda action, dyn_id=dyn_id: store.mark_action_completed(dyn_id, action),
+                requirements=requirements,
             )
             print(f"结果: {result}")
 

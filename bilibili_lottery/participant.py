@@ -204,11 +204,18 @@ async def participate_interactive_lottery(
     credential: Credential,
     completed_actions: set[str] | None = None,
     on_action_success=None,
+    requirements: dict | None = None,
 ):
     """
-    参与互动抽奖（通过参与按钮一键完成关注+转发）
+    参与互动抽奖（默认关注+转发；正文有额外要求时传入 requirements）
     """
-    requirements = {"follow": True, "repost": True, "comment": False, "like": False}
+    if requirements is None:
+        requirements = {
+            "follow": True,
+            "repost": True,
+            "comment": False,
+            "like": False,
+        }
     return await participate_forward_lottery(
         dynamic_id,
         uid,

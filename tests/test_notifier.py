@@ -1,3 +1,5 @@
+import json
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -49,6 +51,10 @@ class NotifierTests(unittest.IsolatedAsyncioTestCase):
             patch(
                 "bilibili_lottery.notifier.BiliClient.get_at_notifications",
                 new=AsyncMock(return_value=notifications),
+            ),
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_private_sessions",
+                new=AsyncMock(return_value={"session_list": []}),
             ),
             patch(
                 "bilibili_lottery.notifier.load_notified_winnings",
@@ -155,6 +161,167 @@ class NotifierTests(unittest.IsolatedAsyncioTestCase):
         mock_mark.assert_called_once_with(self.results)
 
 
+class PrivateMessageWinningTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.cred = Credential(
+            sessdata="sess",
+            bili_jct="jct",
+            buvid3="b3",
+            buvid4="b4",
+        )
+
+    async def test_detects_winning_private_message(self):
+        now = int(time.time())
+        sessions = {
+            "session_list": [
+                {
+                    "talker_id": 888,
+                    "session_type": 1,
+                    "session_ts": now * 1_000_000,
+                    "last_msg": {"timestamp": now, "msg_type": 1},
+                }
+            ]
+        }
+        messages = {
+            "messages": [
+                {
+                    "sender_uid": 888,
+                    "msg_type": 1,
+                    "msg_key": 12345,
+                    "timestamp": now,
+                    "content": json.dumps(
+                        {"content": "恭喜你中奖，请私信收货地址"},
+                        ensure_ascii=False,
+                    ),
+                }
+            ]
+        }
+        with (
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_at_notifications",
+                new=AsyncMock(return_value={"items": []}),
+            ),
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_private_sessions",
+                new=AsyncMock(return_value=sessions),
+            ),
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_private_messages",
+                new=AsyncMock(return_value=messages),
+            ),
+            patch(
+                "bilibili_lottery.notifier.load_notified_winnings",
+                return_value=set(),
+            ),
+            patch("bilibili_lottery.notifier.asyncio.sleep", new=AsyncMock()),
+        ):
+            results = await check_lottery_winning(self.cred)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], "dm:12345")
+        self.assertIn("中奖", results[0]["keyword"])
+        self.assertIn("UID 888", results[0]["source"])
+
+    async def test_ignores_promotional_private_message(self):
+        now = int(time.time())
+        sessions = {
+            "session_list": [
+                {
+                    "talker_id": 888,
+                    "session_type": 1,
+                    "last_msg": {"timestamp": now},
+                }
+            ]
+        }
+        ad_text = (
+            "恭喜抽中策略玩家专属礼\n"
+            "年度策略新作火爆公测中！立即前往下载>>https://b23.tv/abc "
+            "每日登录领取福利"
+        )
+        messages = {
+            "messages": [
+                {
+                    "sender_uid": 888,
+                    "msg_key": 3,
+                    "timestamp": now,
+                    "content": json.dumps({"content": ad_text}, ensure_ascii=False),
+                }
+            ]
+        }
+        with (
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_at_notifications",
+                new=AsyncMock(return_value={"items": []}),
+            ),
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_private_sessions",
+                new=AsyncMock(return_value=sessions),
+            ),
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_private_messages",
+                new=AsyncMock(return_value=messages),
+            ),
+            patch(
+                "bilibili_lottery.notifier.load_notified_winnings",
+                return_value=set(),
+            ),
+            patch("bilibili_lottery.notifier.asyncio.sleep", new=AsyncMock()),
+        ):
+            results = await check_lottery_winning(self.cred)
+
+        self.assertEqual(results, [])
+
+    async def test_ignores_own_and_negative_private_messages(self):
+        now = int(time.time())
+        sessions = {
+            "session_list": [
+                {
+                    "talker_id": 888,
+                    "session_type": 1,
+                    "last_msg": {"timestamp": now},
+                }
+            ]
+        }
+        messages = {
+            "messages": [
+                {
+                    "sender_uid": 888,
+                    "msg_key": 1,
+                    "timestamp": now,
+                    "content": json.dumps({"content": "很遗憾，你未中奖"}, ensure_ascii=False),
+                },
+                {
+                    "sender_uid": 1,
+                    "msg_key": 2,
+                    "timestamp": now,
+                    "content": json.dumps({"content": "我中奖了"}, ensure_ascii=False),
+                },
+            ]
+        }
+        with (
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_at_notifications",
+                new=AsyncMock(return_value={"items": []}),
+            ),
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_private_sessions",
+                new=AsyncMock(return_value=sessions),
+            ),
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_private_messages",
+                new=AsyncMock(return_value=messages),
+            ),
+            patch(
+                "bilibili_lottery.notifier.load_notified_winnings",
+                return_value=set(),
+            ),
+            patch("bilibili_lottery.notifier.asyncio.sleep", new=AsyncMock()),
+        ):
+            results = await check_lottery_winning(self.cred)
+
+        self.assertEqual(results, [])
+
+
 class WinningClassifierTests(unittest.TestCase):
     def test_strong_keyword_matches(self):
         keyword, confidence = classify_winning_content("恭喜你中奖了，请私信地址")
@@ -216,6 +383,10 @@ class WinningNotificationFilterTests(unittest.IsolatedAsyncioTestCase):
             patch(
                 "bilibili_lottery.notifier.BiliClient.get_at_notifications",
                 new=AsyncMock(return_value=notifications),
+            ),
+            patch(
+                "bilibili_lottery.notifier.BiliClient.get_private_sessions",
+                new=AsyncMock(return_value={"session_list": []}),
             ),
             patch(
                 "bilibili_lottery.notifier.load_notified_winnings",

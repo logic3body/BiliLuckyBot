@@ -55,6 +55,34 @@ RETRYABLE_EXCEPTIONS = (
 )
 
 
+def _resolve_dynamic_comment_target(
+    info: dict,
+    dynamic_id: str,
+) -> tuple[int, CommentResourceType]:
+    """从动态详情解析真实评论资源类型和 ID（图文、专栏与普通动态不同）"""
+    item = info.get("item") if isinstance(info, dict) else None
+    item = item if isinstance(item, dict) else (info if isinstance(info, dict) else {})
+    basic = item.get("basic") if isinstance(item.get("basic"), dict) else {}
+
+    raw_id = (
+        basic.get("comment_id_str")
+        or basic.get("comment_id")
+        or basic.get("rid_str")
+        or basic.get("rid")
+    )
+    try:
+        oid = int(raw_id)
+    except (TypeError, ValueError):
+        oid = int(dynamic_id)
+
+    raw_type = basic.get("comment_type")
+    try:
+        comment_type = CommentResourceType(int(raw_type))
+    except (TypeError, ValueError):
+        comment_type = CommentResourceType.DYNAMIC
+    return oid, comment_type
+
+
 class BiliStopTaskError(RuntimeError):
     """需要立即停止当前任务的B站错误"""
 
@@ -122,7 +150,11 @@ class BiliClient:
 
     async def check_cookie_valid(self) -> bool:
         """检查当前凭证是否有效"""
-        return await self.credential.check_valid()
+        return await self._call(
+            "检查凭证失败",
+            self.credential.check_valid,
+            base_delay=2.0,
+        )
 
     async def get_self_info(self) -> dict:
         """获取当前登录账号信息"""
@@ -303,6 +335,32 @@ class BiliClient:
             lambda: session.get_at(self.credential),
         )
 
+    async def get_private_sessions(self, session_type: int = 1) -> dict:
+        """获取最近私信会话列表"""
+        return await self._call(
+            "获取私信列表失败",
+            lambda: session.get_sessions(
+                self.credential, session_type=int(session_type)
+            ),
+        )
+
+    async def get_private_messages(
+        self,
+        talker_id: int,
+        session_type: int = 1,
+        begin_seqno: int = 0,
+    ) -> dict:
+        """获取指定会话的最近私信消息"""
+        return await self._call(
+            "获取私信消息失败",
+            lambda: session.fetch_session_msgs(
+                int(talker_id),
+                self.credential,
+                session_type=int(session_type),
+                begin_seqno=int(begin_seqno),
+            ),
+        )
+
     async def get_hot_dynamics(self, page: int = 1) -> list:
         """获取热门动态列表"""
         api = DYNAMIC_API["info"]["hot_dynamics"]
@@ -468,17 +526,23 @@ class BiliClient:
         await self._call("转发失败", operation)
 
     async def comment_dynamic(self, dynamic_id: str, content: str) -> None:
-        """评论动态"""
-        await self._call(
-            "评论失败",
-            lambda: send_comment(
-                text=content,
-                oid=int(dynamic_id),
-                type_=CommentResourceType.DYNAMIC,
+        """评论动态，先按实际评论类型与资源 ID 发送评论"""
+        async def operation():
+            info = await dynamic.Dynamic(
+                dynamic_id=str(dynamic_id),
                 credential=self.credential,
-            ),
-            base_delay=2.0,
-        )
+            ).get_info()
+            oid, comment_type = _resolve_dynamic_comment_target(
+                info, str(dynamic_id)
+            )
+            return await send_comment(
+                text=content,
+                oid=oid,
+                type_=comment_type,
+                credential=self.credential,
+            )
+
+        await self._call("评论失败", operation, base_delay=2.0)
 
     async def like_dynamic(self, dynamic_id: str) -> None:
         """点赞动态"""

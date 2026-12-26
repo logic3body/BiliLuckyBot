@@ -137,7 +137,7 @@ def load_participated(path: pathlib.Path = PARTICIPATED_FILE) -> set:
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return set(data.get("ids", []))
+            return {str(item) for item in data.get("ids", []) if item is not None}
     except (json.JSONDecodeError, IOError):
         return set()
 

@@ -387,6 +387,16 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_write_operations(self):
         fake_dynamic = MagicMock()
+        fake_dynamic.get_info = AsyncMock(
+            return_value={
+                "item": {
+                    "basic": {
+                        "comment_type": 17,
+                        "comment_id_str": "111",
+                    }
+                }
+            }
+        )
         fake_dynamic.set_like = AsyncMock(return_value="ok")
         fake_dynamic.delete = AsyncMock(return_value="ok")
         fake_cls = MagicMock(return_value=fake_dynamic)
@@ -408,7 +418,65 @@ class BiliClientTests(unittest.IsolatedAsyncioTestCase):
             type_=CommentResourceType.DYNAMIC,
             credential=self.cred,
         )
-        self.assertEqual(fake_cls.call_count, 2)
+        self.assertEqual(fake_cls.call_count, 3)
+
+    async def test_comment_dynamic_uses_draw_comment_target(self):
+        fake_dynamic = MagicMock()
+        fake_dynamic.get_info = AsyncMock(
+            return_value={
+                "item": {
+                    "basic": {
+                        "comment_type": 11,
+                        "comment_id_str": "420206792",
+                    }
+                }
+            }
+        )
+        mock_comment = AsyncMock(return_value={"rpid": 1})
+        with (
+            patch(
+                "bilibili_lottery.bili_client.dynamic.Dynamic",
+                return_value=fake_dynamic,
+            ),
+            patch("bilibili_lottery.bili_client.send_comment", mock_comment),
+        ):
+            await self.client.comment_dynamic("1285993872215769095", "参与抽奖")
+
+        mock_comment.assert_awaited_once_with(
+            text="参与抽奖",
+            oid=420206792,
+            type_=CommentResourceType.DYNAMIC_DRAW,
+            credential=self.cred,
+        )
+
+    async def test_comment_dynamic_uses_article_comment_target(self):
+        fake_dynamic = MagicMock()
+        fake_dynamic.get_info = AsyncMock(
+            return_value={
+                "item": {
+                    "basic": {
+                        "comment_type": 12,
+                        "comment_id_str": "54561653",
+                    }
+                }
+            }
+        )
+        mock_comment = AsyncMock(return_value={"rpid": 1})
+        with (
+            patch(
+                "bilibili_lottery.bili_client.dynamic.Dynamic",
+                return_value=fake_dynamic,
+            ),
+            patch("bilibili_lottery.bili_client.send_comment", mock_comment),
+        ):
+            await self.client.comment_dynamic("1285830354228215811", "参与抽奖")
+
+        mock_comment.assert_awaited_once_with(
+            text="参与抽奖",
+            oid=54561653,
+            type_=CommentResourceType.ARTICLE,
+            credential=self.cred,
+        )
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 import json
 import pathlib
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .paths import CRAWLED_IDS_FILE, PARTICIPATED_FILE, STATE_DB_FILE
 from .redact import sanitize_text
@@ -74,6 +74,29 @@ CREATE TABLE IF NOT EXISTS crawled_dynamic_ids (
 )
 """
 
+SOURCE_DYNAMICS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS source_dynamics (
+    dyn_id TEXT PRIMARY KEY,
+    source_uid TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL,
+    processed_at TEXT
+)
+"""
+
+CANDIDATE_DYNAMICS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS candidate_dynamics (
+    dyn_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'forward',
+    author_uid TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    origin_dyn_id TEXT NOT NULL DEFAULT '',
+    source_uid TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL,
+    processed_at TEXT
+)
+"""
+
 DISCOVERED_STATUS_CANDIDATE = "candidate"
 DISCOVERED_STATUS_ENABLED = "enabled"
 DISCOVERED_STATUS_IGNORED = "ignored"
@@ -109,6 +132,8 @@ class StateStore:
         self._conn.execute(DISCOVERED_EVENTS_SCHEMA)
         self._conn.execute(PARTICIPATION_ACTIONS_SCHEMA)
         self._conn.execute(CRAWLED_IDS_SCHEMA)
+        self._conn.execute(SOURCE_DYNAMICS_SCHEMA)
+        self._conn.execute(CANDIDATE_DYNAMICS_SCHEMA)
         self._conn.commit()
 
     def close(self):
@@ -445,6 +470,31 @@ class StateStore:
             result.append((uid, bool(row["flat"])))
         return result
 
+    def cleanup(self, retention_days: int = 30) -> dict:
+        """删除已处理完成且超过保留期的来源/候选动态记录"""
+        cutoff = (
+            datetime.now() - timedelta(days=int(retention_days))
+        ).isoformat(timespec="seconds")
+        source_deleted = self._conn.execute(
+            """
+            DELETE FROM source_dynamics
+            WHERE processed_at IS NOT NULL AND processed_at < ?
+            """,
+            (cutoff,),
+        ).rowcount
+        candidate_deleted = self._conn.execute(
+            """
+            DELETE FROM candidate_dynamics
+            WHERE processed_at IS NOT NULL AND processed_at < ?
+            """,
+            (cutoff,),
+        ).rowcount
+        self._conn.commit()
+        return {
+            "source_deleted": source_deleted,
+            "candidate_deleted": candidate_deleted,
+        }
+
     def stats(self, recent_failures: int = 5) -> dict:
         """汇总参与状态、来源和最近失败记录，供 status 命令展示"""
         participation = {
@@ -531,6 +581,146 @@ class StateStore:
             VALUES (?, ?, 'legacy', '', '', 1, NULL, ?, ?)
             """,
             [(dyn_id, STATUS_PARTICIPATED, now, now) for dyn_id in ids],
+        )
+        self._conn.commit()
+        return self._conn.total_changes - before
+
+    def record_candidates(self, candidates, source_uid="") -> int:
+        """记录抽奖候选动态及首次发现时间，同一动态只记录一次"""
+        now = _now()
+        values = []
+        for item in candidates or []:
+            if isinstance(item, dict):
+                getter = item.get
+            else:
+                getter = lambda key, default=None, _item=item: getattr(
+                    _item, key, default
+                )
+            dyn_id = getter("dyn_id")
+            if not dyn_id:
+                continue
+            values.append((
+                str(dyn_id),
+                str(getter("kind") or "forward"),
+                str(getter("author_uid") or ""),
+                str(getter("name") or ""),
+                str(getter("url") or ""),
+                str(getter("origin_dyn_id") or ""),
+                str(source_uid or ""),
+                now,
+            ))
+        if not values:
+            return 0
+        before = self._conn.total_changes
+        self._conn.executemany(
+            """
+            INSERT OR IGNORE INTO candidate_dynamics
+                (dyn_id, kind, author_uid, name, url, origin_dyn_id,
+                 source_uid, fetched_at, processed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            """,
+            values,
+        )
+        self._conn.commit()
+        return self._conn.total_changes - before
+
+    def pending_candidates(
+        self,
+        limit: int | None = None,
+        source_uid=None,
+    ) -> list[dict]:
+        """按发现时间倒序返回待处理的候选动态"""
+        sql = "SELECT * FROM candidate_dynamics WHERE processed_at IS NULL"
+        params: list = []
+        if source_uid is not None:
+            sql += " AND source_uid = ?"
+            params.append(str(source_uid))
+        sql += " ORDER BY CAST(dyn_id AS INTEGER) DESC, fetched_at DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        rows = self._conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_candidates_processed(self, dyn_ids) -> int:
+        """标记候选动态已处理完成，返回更新条数"""
+        now = _now()
+        values = [(now, str(dyn_id)) for dyn_id in dyn_ids if dyn_id]
+        if not values:
+            return 0
+        before = self._conn.total_changes
+        self._conn.executemany(
+            """
+            UPDATE candidate_dynamics SET processed_at = ?
+            WHERE dyn_id = ? AND processed_at IS NULL
+            """,
+            values,
+        )
+        self._conn.commit()
+        return self._conn.total_changes - before
+
+    def expire_pending_candidates(self, max_age_hours: float) -> int:
+        """将超过最大时效仍未处理的候选标记为过期，返回条数"""
+        cutoff = (
+            datetime.now() - timedelta(hours=float(max_age_hours))
+        ).isoformat(timespec="seconds")
+        now = _now()
+        cursor = self._conn.execute(
+            """
+            UPDATE candidate_dynamics SET processed_at = ?
+            WHERE processed_at IS NULL AND fetched_at < ?
+            """,
+            (now, cutoff),
+        )
+        self._conn.commit()
+        return cursor.rowcount
+
+    def record_source_dynamics(self, source_uid, dyn_ids) -> int:
+        """记录抓取到的来源动态及首次抓取时间，返回新增条数"""
+        now = _now()
+        values = [
+            (str(dyn_id), str(source_uid), now)
+            for dyn_id in dyn_ids
+            if dyn_id
+        ]
+        if not values:
+            return 0
+        before = self._conn.total_changes
+        self._conn.executemany(
+            """
+            INSERT OR IGNORE INTO source_dynamics
+                (dyn_id, source_uid, fetched_at, processed_at)
+            VALUES (?, ?, ?, NULL)
+            """,
+            values,
+        )
+        self._conn.commit()
+        return self._conn.total_changes - before
+
+    def processed_source_dynamic_ids(self, source_uid) -> set[str]:
+        """返回指定来源已处理完成的动态 ID"""
+        rows = self._conn.execute(
+            """
+            SELECT dyn_id FROM source_dynamics
+            WHERE source_uid = ? AND processed_at IS NOT NULL
+            """,
+            (str(source_uid),),
+        ).fetchall()
+        return {row["dyn_id"] for row in rows}
+
+    def mark_source_dynamics_processed(self, dyn_ids) -> int:
+        """标记来源动态已处理完成，返回更新条数"""
+        now = _now()
+        values = [(now, str(dyn_id)) for dyn_id in dyn_ids if dyn_id]
+        if not values:
+            return 0
+        before = self._conn.total_changes
+        self._conn.executemany(
+            """
+            UPDATE source_dynamics SET processed_at = ?
+            WHERE dyn_id = ? AND processed_at IS NULL
+            """,
+            values,
         )
         self._conn.commit()
         return self._conn.total_changes - before

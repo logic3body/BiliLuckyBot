@@ -203,8 +203,9 @@ FLAT_FORWARD_UIDS = [100680137]
 # 动态最大时效（小时），默认 168（7 天）
 MAX_DYNAMIC_AGE_HOURS = 168
 
-# 每次 run 最多参与的最新动态数量
-MAX_DYNAMICS_TO_PROCESS = 2
+# 每次 run 最多处理多少条待参与抽奖（按发现时间从新到旧）
+# 未处理完的候选会保留在状态库中，下轮继续；默认 100
+MAX_DYNAMICS_TO_PROCESS = 100
 
 # Server 酱推送，留空不推送
 SERVERCHAN_SCKEY = ""

@@ -76,7 +76,7 @@ def _feed_item(dyn_id, mid=300, name="UP", text="转发抽奖 关注并转发"):
 
 
 class TargetAccountSourceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_feed_page_flat_mode_uses_process_limit_and_skips_ids(self):
+    async def test_feed_page_flat_mode_processes_all_posts_and_skips_ids(self):
         now = int(time.time())
         nodes = [
             _link_node("抽奖一", "//t.bilibili.com/101?from=feed"),
@@ -101,13 +101,14 @@ class TargetAccountSourceTests(unittest.IsolatedAsyncioTestCase):
 
         result = await TargetAccountSource(999, flat=True).fetch(
             client,
-            process_limit=1,
             skip_ids={"102"},
         )
 
-        self.assertEqual([c.dyn_id for c in result.candidates], ["101"])
+        self.assertEqual(
+            [(c.dyn_id, c.origin_dyn_id) for c in result.candidates],
+            [("101", "2"), ("103", "1")],
+        )
         self.assertEqual(result.candidates[0].kind, "forward")
-        self.assertEqual(result.candidates[0].origin_dyn_id, "2")
         self.assertEqual(len(result.raw_dynamics), 2)
         self.assertEqual(result.next_cursor, "2")
         self.assertEqual(client.calls, [("user_page", 999, None)])
@@ -145,7 +146,7 @@ class TargetAccountSourceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn(("opus_page", "9000"), client.calls)
 
-    async def test_flat_process_limit_skips_items_without_links(self):
+    async def test_flat_processes_post_without_links_and_later_posts(self):
         now = int(time.time())
         client = FakeClient(
             user_pages=[
@@ -177,14 +178,103 @@ class TargetAccountSourceTests(unittest.IsolatedAsyncioTestCase):
             ]
         )
 
-        result = await TargetAccountSource(999, flat=True).fetch(
-            client,
-            process_limit=1,
+        result = await TargetAccountSource(999, flat=True).fetch(client)
+
+        self.assertEqual(
+            [(c.dyn_id, c.origin_dyn_id) for c in result.candidates],
+            [("101", "2"), ("102", "1")],
+        )
+        self.assertEqual(len(result.raw_dynamics), 4)
+
+    async def test_store_records_fetched_posts_and_skips_processed(self):
+        from pathlib import Path
+        import tempfile
+        from bilibili_lottery.state import StateStore
+
+        now = int(time.time())
+        article = _feed_dynamic("9000", now - 60)
+        article["type"] = "DYNAMIC_TYPE_ARTICLE"
+        client = FakeClient(
+            user_pages=[
+                {"items": [article], "has_more": False},
+                {"items": [article], "has_more": False},
+            ],
+            article_links={
+                "9000": [{"name": "抽奖一", "url": "https://t.bilibili.com/101"}]
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.db")
+            try:
+                with patch(
+                    "bilibili_lottery.sources.asyncio.sleep",
+                    new=AsyncMock(),
+                ):
+                    first = await TargetAccountSource(999, flat=True).fetch(
+                        client,
+                        store=store,
+                    )
+                self.assertEqual([c.dyn_id for c in first.candidates], ["101"])
+                self.assertEqual(
+                    store.record_source_dynamics(999, ["9000"]),
+                    0,
+                )
+                self.assertEqual(
+                    store.processed_source_dynamic_ids(999),
+                    set(),
+                )
+
+                store.mark_source_dynamics_processed(["9000"])
+                self.assertIn(
+                    "9000",
+                    store.processed_source_dynamic_ids(999),
+                )
+
+                # 已处理过的来源动态不再重复抓取正文链接
+                with patch(
+                    "bilibili_lottery.sources.asyncio.sleep",
+                    new=AsyncMock(),
+                ):
+                    second = await TargetAccountSource(999, flat=True).fetch(
+                        client,
+                        store=store,
+                    )
+                self.assertEqual(second.candidates, [])
+                self.assertEqual(
+                    [c for c in client.calls if c[0] == "opus_page"],
+                    [("opus_page", "9000")],
+                )
+            finally:
+                store.close()
+
+    async def test_forward_source_uses_origin_dynamic_as_candidate(self):
+        now = int(time.time())
+        item = _feed_dynamic("500", now - 60)
+        item["type"] = "DYNAMIC_TYPE_FORWARD"
+        item["orig"] = {
+            "id_str": "777",
+            "modules": {
+                "module_author": {"mid": 888, "name": "原UP"},
+                "module_dynamic": {
+                    "desc": {
+                        "rich_text_nodes": [
+                            {"type": "TEXT_NODE_TYPE_WORD",
+                             "word": {"words": "互动抽奖"}}
+                        ]
+                    }
+                },
+            },
+        }
+        client = FakeClient(
+            user_pages=[{"items": [item], "has_more": False}]
         )
 
-        self.assertEqual([c.dyn_id for c in result.candidates], ["101"])
-        self.assertEqual(result.candidates[0].origin_dyn_id, "2")
-        self.assertEqual(len(result.raw_dynamics), 4)
+        result = await TargetAccountSource(500).fetch(client)
+
+        self.assertEqual(
+            [(c.kind, c.dyn_id, c.url) for c in result.candidates],
+            [("forward", "777", "https://t.bilibili.com/777")],
+        )
 
     async def test_classified_mode_warns_on_unmatched_links(self):
         now = int(time.time())
@@ -244,6 +334,62 @@ class TargetAccountSourceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.next_cursor, "105")
         self.assertEqual(client.calls, [("user_page", 999, None)])
+
+    async def test_cursor_with_more_items_than_page_limit_fetches_all(self):
+        now = int(time.time())
+        client = FakeClient(
+            user_pages=[
+                {
+                    "items": [
+                        _feed_dynamic("105", now - 60),
+                        _feed_dynamic("104", now - 60),
+                        _feed_dynamic("103", now - 60),
+                    ],
+                    "has_more": True,
+                    "offset": "OFF1",
+                },
+                {
+                    "items": [
+                        _feed_dynamic("102", now - 60),
+                        _feed_dynamic("101", now - 60),
+                        _feed_dynamic("100", now - 60),
+                    ],
+                    "has_more": False,
+                },
+            ]
+        )
+
+        with patch("bilibili_lottery.sources.asyncio.sleep", new=AsyncMock()):
+            result = await TargetAccountSource(999).fetch(
+                client,
+                limit=2,
+                cursor="100",
+            )
+
+        self.assertEqual(
+            [item["id_str"] for item in result.raw_dynamics],
+            ["105", "104", "103", "102", "101"],
+        )
+        self.assertEqual(result.next_cursor, "105")
+        self.assertEqual(
+            client.calls,
+            [("user_page", 999, None), ("user_page", 999, "OFF1")],
+        )
+
+    async def test_article_without_parsed_links_marks_source_failed(self):
+        now = int(time.time())
+        article = _feed_dynamic("9000", now - 60)
+        article["type"] = "DYNAMIC_TYPE_ARTICLE"
+        client = FakeClient(
+            user_pages=[{"items": [article], "has_more": False}],
+            article_links={"9000": []},
+        )
+
+        with patch("bilibili_lottery.sources.asyncio.sleep", new=AsyncMock()):
+            result = await TargetAccountSource(999, flat=True).fetch(client)
+
+        self.assertEqual(result.candidates, [])
+        self.assertEqual(result.failed_source_ids, ["9000"])
 
     async def test_follows_offset_until_limit(self):
         now = int(time.time())

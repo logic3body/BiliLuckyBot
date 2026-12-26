@@ -112,6 +112,97 @@ class StateStoreTests(unittest.TestCase):
             reopened.close()
         self.store = StateStore(self.db_path)
 
+    def test_source_dynamics_records_fetch_and_processed_time(self):
+        self.assertEqual(
+            self.store.record_source_dynamics(123, ["101", "102"]),
+            2,
+        )
+        self.assertEqual(
+            self.store.record_source_dynamics(123, ["102", "103"]),
+            1,
+        )
+        self.assertEqual(self.store.processed_source_dynamic_ids(123), set())
+
+        self.assertEqual(
+            self.store.mark_source_dynamics_processed(["101", "102"]),
+            2,
+        )
+        self.assertEqual(
+            self.store.processed_source_dynamic_ids(123),
+            {"101", "102"},
+        )
+        self.assertEqual(
+            self.store.mark_source_dynamics_processed(["101"]),
+            0,
+        )
+
+        self.store.close()
+        reopened = StateStore(self.db_path)
+        try:
+            row = reopened._conn.execute(
+                "SELECT fetched_at, processed_at FROM source_dynamics WHERE dyn_id = '101'"
+            ).fetchone()
+            self.assertTrue(row["fetched_at"])
+            self.assertTrue(row["processed_at"])
+            self.assertIsNone(
+                reopened._conn.execute(
+                    "SELECT processed_at FROM source_dynamics WHERE dyn_id = '103'"
+                ).fetchone()["processed_at"]
+            )
+        finally:
+            reopened.close()
+        self.store = StateStore(self.db_path)
+
+    def test_candidate_queue_records_and_orders_pending(self):
+        from types import SimpleNamespace
+
+        self.assertEqual(
+            self.store.record_candidates(
+                [
+                    SimpleNamespace(
+                        dyn_id="101",
+                        kind="forward",
+                        author_uid=12,
+                        name="A",
+                        url="https://t.bilibili.com/101",
+                        origin_dyn_id="900",
+                    ),
+                    {
+                        "dyn_id": "102",
+                        "kind": "interact",
+                        "url": "https://t.bilibili.com/102",
+                    },
+                ],
+                source_uid=999,
+            ),
+            2,
+        )
+        self.assertEqual(
+            self.store.record_candidates(
+                [{"dyn_id": "101", "url": "https://t.bilibili.com/101"}],
+                source_uid=999,
+            ),
+            0,
+        )
+        pending = self.store.pending_candidates()
+        self.assertEqual([row["dyn_id"] for row in pending], ["102", "101"])
+        self.assertEqual(pending[1]["source_uid"], "999")
+
+        self.assertEqual(self.store.mark_candidates_processed(["102"]), 1)
+        self.assertEqual(self.store.mark_candidates_processed(["102"]), 0)
+        self.assertEqual(
+            [row["dyn_id"] for row in self.store.pending_candidates()],
+            ["101"],
+        )
+
+        self.store._conn.execute(
+            "UPDATE candidate_dynamics SET fetched_at = '2000-01-01T00:00:00' "
+            "WHERE dyn_id = '101'"
+        )
+        self.store._conn.commit()
+        self.assertEqual(self.store.expire_pending_candidates(168), 1)
+        self.assertEqual(self.store.pending_candidates(), [])
+
     def test_discovered_source_events_and_status(self):
         self.assertTrue(
             self.store.record_discovered_source(
